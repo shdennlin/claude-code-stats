@@ -35,6 +35,7 @@ test: ## Run unit and report regression tests
 	python3 tests/fields_regression.py
 	python3 tests/reconcile_regression.py
 	python3 tests/schedule_regression.py
+	python3 tests/tz_regression.py
 	node tests/report_dates.cjs
 	node tests/runs_view.cjs
 	node tests/burn_view.cjs

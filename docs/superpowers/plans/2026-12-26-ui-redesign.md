@@ -428,8 +428,8 @@ by_branch[].project、runs[].dur_source、runs_git.prs_by_subject_only、quota.f
 
 **Files:** Modify `src/main.rs`, `src/git_outcomes.rs`（`tz()` 使用處）
 
-- [ ] `--tz local` 時每個時間戳用它當時的 offset（`chrono::Local`），固定 offset 參數行為不變。`summary.tz_offset` 保留（目前 offset），新增各日期的 offset 供畫面換算。
-- [ ] 測試（子行程設 `TZ=America/New_York`）：夏令切換前後的事件落在正確的小時與日期；`TZ=Asia/Taipei` 與 golden 相同。Commit。
+- [x] `--tz local` 時每個時間戳用它當時的 offset（`chrono::Local`），固定 offset 參數行為不變。`summary.tz_offset` 保留（目前 offset），新增各日期的 offset 供畫面換算。
+- [x] 測試（子行程設 `TZ=America/New_York`）：夏令切換前後的事件落在正確的小時與日期；`TZ=Asia/Taipei` 與 golden 相同。Commit。
 
 ### Task 17: 選取與聚合純函式
 
@@ -545,5 +545,6 @@ CC.select.burn.* / CC.select.runs.*   // 現有函式搬入；weekEta 移除
 - D10（Task 14）：`forecast` 多一個 `at_reset`；`low`／`high` 是到重置時讀數的 25／75 百分位。
 - D11（Task 14）：既有測試 `test_missing_sources_still_builds` 原本要求印 stderr 警告，依本 Task「來源檔不存在不印警告」改為不印，報表內的 notes 保留。
 - D12（Task 15）：每日報表的 LaunchAgent 只在給了 `--report-daily` 時安裝（額度讀取那個一定裝）；重新 install 沒給就移除舊的。用 `launchctl load/unload`，不需要查 uid。
+- D13（Task 16）：`summary.tz_offsets` 是 `[[起始 unix 秒, offset 秒]]` 的變化點清單（比「各日期」精確且短）。夏令結束時重複的那一小時，`activity` 的牆上分鐘會重疊並合併（一年一次，最多少 1 小時顯示）。順便修 `--tz -05:00` 被 clap 當旗標的既有問題。
 - D3（Task 1）：`--merge` 只有 `PATTERN=LABEL` 明寫的 label 保留；裸 pattern 是真實路徑的一部分，照樣換代號。
 - D2（Task 1）：不在內建清單的非 MCP 工具名換成 `tool-NN`；清單採白名單，新的內建工具會暫時顯示代號。

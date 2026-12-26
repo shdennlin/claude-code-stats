@@ -4,7 +4,8 @@
 //! was accepted. Everything comes from local git history, with no network, so it only sees repos
 //! whose working directory (the transcript's `cwd`) still exists on this machine.
 
-use chrono::{DateTime, FixedOffset, NaiveDate};
+use super::zone::Offsets;
+use chrono::{DateTime, NaiveDate};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -163,14 +164,11 @@ pub fn landing(subject: &str, parents: usize) -> Option<Landing> {
 /// Day (in `tz`) of an RFC 3339 timestamp, or None if it is unreadable or outside the window.
 fn day_of(
     ts: &str,
-    tz: &FixedOffset,
+    tz: &impl Offsets,
     from: Option<NaiveDate>,
     to: Option<NaiveDate>,
 ) -> Option<String> {
-    let day = DateTime::parse_from_rfc3339(ts)
-        .ok()?
-        .with_timezone(tz)
-        .date_naive();
+    let day = tz.date_at(DateTime::parse_from_rfc3339(ts).ok()?.timestamp())?;
     if from.is_some_and(|f| day < f) || to.is_some_and(|t| day > t) {
         return None;
     }
@@ -184,7 +182,7 @@ pub fn tally_commits(
     authors: &BTreeSet<String>,
     seen: &mut HashSet<String>,
     window: (Option<NaiveDate>, Option<NaiveDate>),
-    tz: &FixedOffset,
+    tz: &impl Offsets,
     days: &mut BTreeMap<String, WeekOutcome>,
 ) {
     for line in log.lines() {
@@ -212,7 +210,7 @@ pub fn tally_landings(
     authors: &BTreeSet<String>,
     seen: &mut HashSet<String>,
     window: (Option<NaiveDate>, Option<NaiveDate>),
-    tz: &FixedOffset,
+    tz: &impl Offsets,
     days: &mut BTreeMap<String, WeekOutcome>,
     brought: &Brought,
 ) -> u64 {
@@ -370,7 +368,7 @@ pub fn collect(
     projects: &[(String, PathBuf)],
     authors: &[String],
     window: (Option<NaiveDate>, Option<NaiveDate>),
-    tz: &FixedOffset,
+    tz: &impl Offsets,
 ) -> Outcomes {
     let mut out = Outcomes::default();
     let mut repos: BTreeMap<String, Repo> = BTreeMap::new();
@@ -499,6 +497,7 @@ fn in_parallel<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::FixedOffset;
 
     fn utc() -> FixedOffset {
         FixedOffset::east_opt(0).unwrap()

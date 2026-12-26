@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use chrono::{DateTime, Datelike, FixedOffset, Local, NaiveDate, TimeZone, Timelike, Utc};
+use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, TimeZone, Timelike, Utc};
 use clap::Parser;
 use serde::Serialize;
 use serde_json::Value;
@@ -9,8 +9,8 @@ use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-static TZ: OnceLock<FixedOffset> = OnceLock::new();
-fn tz() -> &'static FixedOffset {
+static TZ: OnceLock<Zone> = OnceLock::new();
+fn tz() -> &'static Zone {
     TZ.get().expect("tz not initialized")
 }
 
@@ -21,7 +21,9 @@ mod quota;
 mod reconcile;
 mod scan;
 mod schedule;
+mod zone;
 use scan::Transcript;
+use zone::{Offsets, Zone};
 
 const REPORT_HTML_TEMPLATE: &str = include_str!(concat!(env!("OUT_DIR"), "/report.html"));
 
@@ -69,7 +71,7 @@ struct Args {
     open: bool,
 
     /// Timezone: "local" (default), "UTC", or "+08:00" / "-05:00"
-    #[arg(long, default_value = "local")]
+    #[arg(long, default_value = "local", allow_hyphen_values = true)]
     tz: String,
 
     /// Merge projects matching substring into one label. Repeatable.
@@ -154,13 +156,13 @@ fn apply_merge(name: &str, rules: &[MergeRule]) -> String {
     name.to_string()
 }
 
-fn parse_tz(s: &str) -> Result<FixedOffset> {
+fn parse_tz(s: &str) -> Result<Zone> {
     let s = s.trim();
     if s.is_empty() || s.eq_ignore_ascii_case("local") {
-        return Ok(*Local::now().offset());
+        return Ok(Zone::Local);
     }
     if s.eq_ignore_ascii_case("utc") || s == "Z" {
-        return Ok(FixedOffset::east_opt(0).unwrap());
+        return Ok(Zone::Fixed(FixedOffset::east_opt(0).unwrap()));
     }
     let bytes = s.as_bytes();
     if bytes.is_empty() {
@@ -179,7 +181,9 @@ fn parse_tz(s: &str) -> Result<FixedOffset> {
     } else {
         (rest.parse::<i32>()?, 0)
     };
-    FixedOffset::east_opt(sign * (h * 3600 + m * 60)).context("invalid tz offset (range)")
+    FixedOffset::east_opt(sign * (h * 3600 + m * 60))
+        .map(Zone::Fixed)
+        .context("invalid tz offset (range)")
 }
 
 #[derive(Debug, Default, Serialize, Clone, Copy, PartialEq, Eq)]
@@ -979,14 +983,8 @@ fn active_intervals(
         let interval_end = start + chrono::Duration::seconds(gap);
         while start < interval_end {
             let local = start.with_timezone(tz());
-            let hour_start = local
-                .with_minute(0)
-                .unwrap()
-                .with_second(0)
-                .unwrap()
-                .with_nanosecond(0)
-                .unwrap();
-            let next_hour = (hour_start + chrono::Duration::hours(1)).with_timezone(&Utc);
+            let into_hour = i64::from(local.minute() * 60 + local.second());
+            let next_hour = start + chrono::Duration::seconds(3600 - into_hour);
             let end = interval_end.min(next_hour);
             intervals.push((start, end, a.git_branch.clone()));
             start = end;
@@ -1113,11 +1111,11 @@ fn build_session_days(
             .unwrap()
             .and_hms_opt(0, 0, 0)
             .unwrap();
-        let boundary = tz()
-            .from_local_datetime(&next)
-            .single()
-            .unwrap()
-            .with_timezone(&Utc);
+        // a zone can skip or repeat midnight itself
+        let boundary = tz().from_local_datetime(&next).earliest().map_or_else(
+            || cursor + chrono::Duration::hours(1),
+            |d| d.with_timezone(&Utc),
+        );
         let stop = end.min(boundary);
         let day = days.entry(date_key(cursor)).or_insert_with(&blank);
         day.total_sec += (stop - cursor).num_seconds().max(0) as u64;
@@ -1184,7 +1182,8 @@ struct Summary {
     generated_at: String,
     scan_from: Option<String>, // earlier history was not loaded
     gap_threshold_min: u64,
-    tz_offset: String,
+    tz_offset: String,           // the offset in force now
+    tz_offsets: Vec<(i64, i32)>, // (from unix time, offset seconds): daylight saving changes
     default_window_days: i64,
     earliest: Option<String>,
     latest: Option<String>,
@@ -1605,7 +1604,7 @@ fn within_range(d: &str, from: &Option<NaiveDate>, to: &Option<NaiveDate>) -> bo
 /// Project activity cut at local midnight, merged, and rounded to whole minutes.
 fn activity(
     by_start_day: &BTreeMap<(String, String), Vec<(DateTime<Utc>, DateTime<Utc>)>>,
-    tz: &FixedOffset,
+    tz: &impl Offsets,
     window: (Option<NaiveDate>, Option<NaiveDate>),
 ) -> Vec<Activity> {
     let mut days: BTreeMap<(i64, &str), Vec<(i64, i64)>> = BTreeMap::new();
@@ -2219,9 +2218,9 @@ fn sweep(segs: &[(i64, i64)]) -> (i64, i64, i32) {
     (total, union, peak.max(0))
 }
 
-fn week_of_epoch(t: i64, tz: &FixedOffset) -> String {
-    DateTime::from_timestamp(t, 0)
-        .map(|d| week_start(&d.with_timezone(tz).format("%Y-%m-%d").to_string()))
+fn week_of_epoch(t: i64, tz: &impl Offsets) -> String {
+    tz.date_at(t)
+        .map(|d| week_start(&d.to_string()))
         .unwrap_or_default()
 }
 
@@ -2272,7 +2271,7 @@ fn main_working(builds: &[RunBuild], subs: &[SubWork]) -> Vec<Vec<(i64, i64)>> {
 fn w_of<'a>(
     weeks: &'a mut BTreeMap<String, WeekSegs>,
     at: i64,
-    tz: &FixedOffset,
+    tz: &impl Offsets,
 ) -> &'a mut WeekSegs {
     weeks.entry(week_of_epoch(at, tz)).or_default()
 }
@@ -2280,7 +2279,7 @@ fn w_of<'a>(
 fn weekly_totals(
     builds: &[RunBuild],
     subs: &[SubWork],
-    tz: &FixedOffset,
+    tz: &impl Offsets,
     outcomes: &git_outcomes::Outcomes,
 ) -> Vec<WeeklyTotal> {
     let mut weeks: BTreeMap<String, WeekSegs> = BTreeMap::new();
@@ -2379,7 +2378,7 @@ fn working_threads(builds: &[RunBuild], subs: &[SubWork]) -> Vec<(i64, i64)> {
 fn agent_activity(
     builds: &[RunBuild],
     subs: &[SubWork],
-    tz: &FixedOffset,
+    tz: &impl Offsets,
     window: (Option<NaiveDate>, Option<NaiveDate>),
 ) -> Vec<AgentActivity> {
     let mains = builds
@@ -2417,17 +2416,16 @@ fn agent_activity(
 
 const DAY_SEC: i64 = 86_400;
 
-/// Cut unix-second intervals at local midnight: (day number, seconds within that day).
-fn split_by_local_day(segs: &[(i64, i64)], tz: &FixedOffset) -> Vec<(i64, (i64, i64))> {
-    let offset = tz.local_minus_utc() as i64;
+/// Cut unix-second intervals at local midnight: (day number, wall-clock seconds within that day).
+/// Cut by the hour, so an interval across a daylight saving change keeps its true length.
+fn split_by_local_day(segs: &[(i64, i64)], tz: &impl Offsets) -> Vec<(i64, (i64, i64))> {
     let mut out = Vec::new();
-    for &(start, end) in segs {
-        let (mut at, end) = (start + offset, end + offset);
-        while at < end {
-            let day = at.div_euclid(DAY_SEC);
-            let stop = end.min((day + 1) * DAY_SEC);
-            out.push((day, (at - day * DAY_SEC, stop - day * DAY_SEC)));
-            at = stop;
+    for &seg in segs {
+        for (_, _, (a, z)) in split_by_local_hour(seg, tz) {
+            let wall = tz.wall(a);
+            let day = wall.div_euclid(DAY_SEC);
+            let from = wall - day * DAY_SEC;
+            out.push((day, (from, from + (z - a))));
         }
     }
     out
@@ -2459,12 +2457,12 @@ struct HeatCell {
 }
 
 /// Split one interval at local hour boundaries, tagging each piece with its local (weekday, hour).
-fn split_by_local_hour(seg: (i64, i64), tz: &FixedOffset) -> Vec<(u8, u8, (i64, i64))> {
-    let off = tz.local_minus_utc() as i64;
+fn split_by_local_hour(seg: (i64, i64), tz: &impl Offsets) -> Vec<(u8, u8, (i64, i64))> {
     let (mut a, end) = seg;
     let mut out = Vec::new();
     while a < end {
-        let local = a + off;
+        let local = tz.wall(a);
+        let off = local - a;
         // the next local hour boundary, expressed back in unix seconds; always after `a`
         let next = (local.div_euclid(3600) + 1) * 3600 - off;
         let z = end.min(next);
@@ -2482,7 +2480,7 @@ fn split_by_local_hour(seg: (i64, i64), tz: &FixedOffset) -> Vec<(u8, u8, (i64, 
 
 /// All 168 weekday x hour cells. Each cell's parallelism is computed from the pieces that fell in it,
 /// so the same sweep as the weekly chart applies within the cell.
-fn heatmap(threads: &[(i64, i64)], tz: &FixedOffset) -> Vec<HeatCell> {
+fn heatmap(threads: &[(i64, i64)], tz: &impl Offsets) -> Vec<HeatCell> {
     let mut cells: BTreeMap<(u8, u8), Vec<(i64, i64)>> = BTreeMap::new();
     for &seg in threads.iter().filter(|(a, z)| z > a) {
         for (wd, h, piece) in split_by_local_hour(seg, tz) {
@@ -3106,7 +3104,12 @@ fn run() -> Result<()> {
             .to_string(),
         scan_from: from.map(|d| d.to_string()),
         gap_threshold_min: args.gap,
-        tz_offset: tz().to_string(),
+        tz_offset: tz().offset_at(Utc::now().timestamp()).to_string(),
+        tz_offsets: zone::changes(
+            tz(),
+            earliest.unwrap_or_else(Utc::now).timestamp() - 7 * 86_400,
+            latest.unwrap_or_else(Utc::now).timestamp() + 14 * 86_400,
+        ),
         default_window_days: args.default_window_days,
         earliest: earliest.map(|d| d.with_timezone(tz()).format("%Y-%m-%d").to_string()),
         latest: latest.map(|d| d.with_timezone(tz()).format("%Y-%m-%d").to_string()),

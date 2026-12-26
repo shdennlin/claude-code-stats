@@ -166,3 +166,7 @@
 → 預設 `weeks`，完整週少於 2 個時退回 `pace`。誤差 20 百分點仍大，畫面要連同區間一起顯示。
 
 `--quota-only` wall time：0.32 s（第 2 次 0.02 s），目標 ≤ 2 s。
+
+### Task 16：夏令時間
+
+`--tz local` 改成每個時間戳用當下的 offset。本機時區沒有夏令時間，快照上 `local`、`+08:00`、`TZ=Asia/Taipei` 三者輸出完全相同（零欄位差異）；行為差異由 `tests/tz_regression.py`（`TZ=America/New_York`）驗證。掃描時間 10.2–11.2 s，無變化。
