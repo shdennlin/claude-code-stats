@@ -496,14 +496,14 @@ CC.select.burn.* / CC.select.runs.*   // 現有函式搬入；weekEta 移除
 - [x] 搜尋、欄位、排序、分頁、由他頁帶入條件。Commit。
 
 ### Task 26: 清理與功能核對
-- [ ] 刪除 Chart.js 與舊畫面程式、`weekEta` 測試。
-- [ ] 測試：產物沒有任何外部 `<script src>`、`<link href=http`、`https://cdn`。
-- [ ] §5 逐項在瀏覽器確認，結果表寫進基準檔；缺的補上。Commit。
+- [x] 刪除 Chart.js 與舊畫面程式、`weekEta` 測試。
+- [x] 測試：產物沒有任何外部 `<script src>`、`<link href=http`、`https://cdn`。
+- [x] §5 逐項在瀏覽器確認，結果表寫進基準檔；缺的補上。Commit。
 
 ### Task 27: 效能與畫面驗收、文件
-- [ ] 快照資料量測掃描時間、HTML 大小、`init`、日期切換、切分頁。
-- [ ] `browser_check.mjs` 在 1440px 與 900px 逐頁截圖：無重疊、裁切、水平捲軸、console 錯誤；惡意專案名顯示為文字。
-- [ ] README：分頁、指標定義（注意力時間 vs agent 時間）、離線、瀏覽器最低版本（Context7 查 `DecompressionStream`）、第三方授權。Commit。
+- [x] 快照資料量測掃描時間、HTML 大小、`init`、日期切換、切分頁。
+- [x] `browser_check.mjs` 在 1440px 與 900px 逐頁截圖：無重疊、裁切、水平捲軸、console 錯誤；惡意專案名顯示為文字。
+- [x] README：分頁、指標定義（注意力時間 vs agent 時間）、離線、瀏覽器最低版本（Context7 查 `DecompressionStream`）、第三方授權。Commit。
 
 ### Task 28: 獨立審查
 - [ ] 派全新的 reviewer（最強模型、唯讀）審 `main..HEAD`，附本計畫與 §8。Critical／Important 一次修完，各有先失敗的測試；Minor 列在最後回報。
