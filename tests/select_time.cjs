@@ -78,6 +78,9 @@ assert.equal(p.unionSec, 3600);
 assert.equal(p.merges, null, 'counts without a time of day are not compared');
 assert.equal(F.previous().from, '2026-10-20');
 
+// a period that ends before the first data has nothing to compare with
+assert.equal(make(two, { from: '2026-10-01', to: '2026-10-21' }).previous(), null);
+
 // presets
 same(CC.filters.presetRange('this_week', two), { from: '2026-10-19', to: '2026-10-21' });
 same(CC.filters.presetRange('last_week', two), { from: '2026-10-12', to: '2026-10-18' });

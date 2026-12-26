@@ -92,4 +92,8 @@ same(quotaValue([row('2026-10-01', {1: 40, 2: 40, 3: 40, 5: 500})], q, 'week'), 
 // a week that was not watched from its start is marked
 assert.equal(quotaWeeks([row('2026-10-01', {1: 40})], quota({week: [inc(local('01:10'), 60)]}))[0].partial, true);
 assert.equal(CC.select.burn.make(data).weekEta, undefined, 'the forecast comes from cc-stats now');
+// sources that are simply absent still give a quota object, with no samples in it
+assert.equal(CC.select.burn.sampled({ quota: { series: {}, resets: [], notes: ['x'] } }), false);
+assert.equal(CC.select.burn.sampled({}), false);
+assert.equal(CC.select.burn.sampled({ quota: { series: { week: [inc(local('01:00'), 1)] } } }), true);
 console.log('select_burn: ok');

@@ -35,3 +35,22 @@ const a = table.find(r => r.name === 'a');
 same([a.active_sec, a.union_sec, a.sessions, a.days_active, a.avg_per_day, a.parallelism], [7200, 7200, 1, 1, 7200, 1]);
 assert.equal(B.projectTable(d, F, 'filter_weekdays').find(r => r.name === 'a').avg_per_day, 7200 / 5);
 console.log('select_breakdown: ok');
+
+// ---- the last day is unfinished ----
+const today = data(
+  [day('2026-10-19', 'a', 's1', { 9: 3600 }), day('2026-10-20', 'a', 's1', { 9: 3600 }),
+    day('2026-10-21', 'a', 's2', { 9: 3600 }), day('2026-10-22', 'a', 's2', { 9: 3600 }),
+    day('2026-10-20', 'a', 's3', { 15: 3600 })], []);
+today.summary.latest = '2026-10-22';
+const G = CC.filters.make(today, { from: '2026-10-21', to: '2026-10-22' });
+// project cost has hourly figures: compared up to the same time of day
+let r = B.rank(today, G, 'project', 'cost')[0];
+same([r.value, r.compared, r.prev], [2, 2, 2], 'the 15:00 hour of 10-20 is after "now"');
+// the others have none: both periods drop their unfinished day
+for (const [dim, metric, value, compared, prev] of [['model', 'cost', 2, 1, 1], ['skill', 'cost', 1, 0.5, 0.5], ['project', 'messages', 4, 2, 2]]) {
+  r = B.rank(today, G, dim, metric)[0];
+  same([r.value, r.compared, r.prev], [value, compared, prev], dim + ' ' + metric);
+}
+r = B.rank(today, CC.filters.make(today, { from: '2026-10-22', to: '2026-10-22' }), 'model', 'cost')[0];
+assert.equal(r.prev, null, 'no finished day to compare');
+console.log('select_breakdown (unfinished day): ok');

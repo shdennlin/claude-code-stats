@@ -14,7 +14,7 @@
 
   // tracks: [{key, title, format, series: [{name, color, type, data: [[wallSec, v]], stack, dashed, faint}],
   //           lines: [{t, label, color, type}], areas: [{from, to, label}]}]
-  function option(tracks, { from, to, zoom }) {
+  function option(tracks, { from, to, step, zoom }) {
     const C = CC.charts.COLORS, esc = CC.charts.esc;
     const formatOf = new Map();
     const series = [];
@@ -46,7 +46,8 @@
       });
     });
     const axes = tracks.map((_, i) => i);
-    const bounds = { min: from * 1000, max: to * 1000 };
+    // bars widen an axis of their own accord, which would put them out of line with the line tracks
+    const bounds = { min: (from - step / 2) * 1000, max: (to - step / 2) * 1000, containShape: false };
     const window_ = zoom ? { startValue: zoom[0] * 1000, endValue: zoom[1] * 1000 } : { start: 0, end: 100 };
     return {
       useUTC: true, animation: false, backgroundColor: 'transparent',

@@ -217,3 +217,20 @@
 **與 golden（`--no-git`）的最終比對**：總花費、總 token、每日／每模型／每小時／每星期花費完全相同；沒有移除任何頂層欄位。有差異的欄位都屬於 §4 表列（事件與時數去重、run 時長與平行度、分支改鍵、花費歸屬），比對按清單位置，重排序的清單整列會標記。
 
 **未驗收**：`DecompressionStream` 的最低瀏覽器版本未查到文件佐證（只在本機 Chrome 驗證過）。
+
+### Task 28：獨立審查
+
+唯讀 reviewer 審 `main..HEAD`：Critical 0、Important 4、Minor 13。
+
+| 修掉的項目 | 測試（先紅後綠） |
+|---|---|
+| I1 長條與折線軌道同一時刻不在同一 x | `ui_smoke`：每條軌道的像素位置 |
+| I2 區間含今天時，非專案維度拿整天比 | `select_breakdown`：沒有時刻資料的維度，兩期都去掉未完的那天 |
+| I3 同一 run 裡沒有紀錄的輪次被丟掉 | `run_tests::an_unrecorded_turn_before_a_recorded_one_is_still_counted` |
+| I4 沒有額度來源時時間軸留空軌道 | `select_burn` 的 `sampled`，並以空 `HOME` 在瀏覽器確認 |
+| M1 時間軸、Runs 沒有空狀態（升級） | `ui_smoke`：六頁的空狀態 |
+| M2 早於所有資料的前期被拿來比（升級） | `select_time` |
+| M3 `#now?r` 讓頁面停在 Loading（升級） | `state` |
+| M4 舊版儲存讓 Cost 欄消失（升級） | `state` |
+
+I3 修正後，快照的 run 時數與 agent 時數各 +0.04%，花費與事件數不變。未修的 Minor：M5–M13。

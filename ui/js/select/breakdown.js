@@ -61,13 +61,25 @@
     const perDay = new Map();
     const current = sums(T().rows(data, F), dim, metric, perDay);
     const before = F.previous();
-    const previous = before ? sums(T().rows(data, before), dim, metric) : null;
+    let previous = before ? sums(T().rows(data, before), dim, metric) : null;
+    // Only a project's cost, time and tokens can be cut at a time of day. For everything else an
+    // unfinished day is left out of both periods, so like is compared with like.
+    let compared = current;
+    if (before && before.cut && !(dim === 'project' && metric !== 'messages')) {
+      const today = CC.filters.now(data).date;
+      const done = list => list.length ? sums(list, dim, metric) : null;
+      const past = T().rows(data, before).filter(r => r.date < before.cut.date);
+      compared = sums(T().rows(data, F).filter(r => r.date < today), dim, metric);
+      previous = F.from < today ? done(past) || new Map() : null;
+    }
     const whole = [...current.values()].reduce((a, b) => a + b, 0);
     return [...current]
       .filter(([, v]) => v > 0)
       .map(([key, value]) => ({
         key, value,
         share: whole ? value / whole * 100 : 0,
+        // `value` against `prev` only when both cover the same stretch: otherwise compare `compared`
+        compared: previous ? compared.get(key) || 0 : null,
         prev: previous ? previous.get(key) || 0 : null,
         spark: spark(perDay.get(key), F),
       }))

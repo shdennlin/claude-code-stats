@@ -117,7 +117,7 @@
                 <span class="bar"><i style=${{ width: (r.value / max * 100) + '%', background: C()[metric === 'time' ? 'union' : metric] || C().union }}></i></span>
                 <span class="num">${show[metric](r.value)}</span>
                 <span class="num muted">${fmt.num(r.share, 0)}%</span>
-                <${ui.Delta} value=${r.prev === null ? null : CC.select.time.delta(r.value, r.prev)} />
+                <${ui.Delta} value=${r.prev === null ? null : CC.select.time.delta(r.compared, r.prev)} />
                 <${ui.Spark} values=${r.spark} />
               </button>
             </div>`)}

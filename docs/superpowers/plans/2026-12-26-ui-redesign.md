@@ -506,7 +506,7 @@ CC.select.burn.* / CC.select.runs.*   // 現有函式搬入；weekEta 移除
 - [x] README：分頁、指標定義（注意力時間 vs agent 時間）、離線、瀏覽器最低版本（Context7 查 `DecompressionStream`）、第三方授權。Commit。
 
 ### Task 28: 獨立審查
-- [ ] 派全新的 reviewer（最強模型、唯讀）審 `main..HEAD`，附本計畫與 §8。Critical／Important 一次修完，各有先失敗的測試；Minor 列在最後回報。
+- [x] 派全新的 reviewer（最強模型、唯讀）審 `main..HEAD`，附本計畫與 §8。Critical／Important 一次修完，各有先失敗的測試；Minor 列在最後回報。
 
 ## 10. 完成條件（全部要有實際指令輸出或截圖為證）
 
@@ -550,5 +550,6 @@ CC.select.burn.* / CC.select.runs.*   // 現有函式搬入；weekEta 移除
 - D15（Task 19）：不把舊畫面掛在新外殼下（要另寫用完即丟的膠水層），直接移除；`report_dates`／`runs_view`／`burn_view` 三個舊測試的斷言移植到 `select_export`／`select_runs`／`select_burn`。Task 19–25 合成一個 commit，中間狀態無法單獨建置。
 - D16（Task 18）：`htm` 自帶 standalone，依同意條件沒有下載 `preact`。Preact 與 zrender 的授權全文不在已下載的兩個套件裡，`THIRD_PARTY_NOTICES.md` 只列名稱、類型與上游連結；**發版前需補全文**。
 - D17（Task 22）：作息頁多一個 Output tokens 指標，對應舊版「by hour of day」的三種指標。
+- D18（Task 28）：審查的 M1–M4 依使用者實際影響升級並修掉；M5–M13 暫緩。模型名稱的 `compared` 欄只用於算變化，表格的 Previous 仍顯示可比較區段的值。
 - D3（Task 1）：`--merge` 只有 `PATTERN=LABEL` 明寫的 label 保留；裸 pattern 是真實路徑的一部分，照樣換代號。
 - D2（Task 1）：不在內建清單的非 MCP 工具名換成 `tool-NN`；清單採白名單，新的內建工具會暫時顯示代號。

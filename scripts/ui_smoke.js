@@ -89,6 +89,30 @@
     await check('reset markers', () => echarts.getInstanceByDom($('#timeline-chart')).getOption().series.some(s => s.markLine && s.markLine.data.length));
   }
 
+  await check('every track puts the same moment at the same x', async () => {
+    const chart = echarts.getInstanceByDom($('#timeline-chart'));
+    for (const step of ['1w', '1d', 'Auto']) {
+      await click(button(step));
+      const option = echarts.getInstanceByDom($('#timeline-chart')).getOption();
+      const at = option.series[0].data[1];
+      const moment = (at.value || at)[0];
+      const xs = option.grid.map((_, i) => echarts.getInstanceByDom($('#timeline-chart')).convertToPixel({ xAxisIndex: i }, moment));
+      if (Math.max(...xs) - Math.min(...xs) > 1) return false;
+    }
+    return !!chart;
+  });
+  await check('nothing selected: empty states', async () => {
+    const missing = [];
+    for (const t of CC.state.TABS) {
+      CC.state.set({ tab: t, projects: [] });
+      await frame();
+      if (!$('#app main .empty')) missing.push(t);
+    }
+    CC.state.set({ projects: null, tab: 'timeline' });
+    await frame();
+    return missing.length === 0;
+  });
+
   await tab('rhythm');
   await check('by hour: active, cost, output tokens', async () => {
     for (const label of ['Cost', 'Output tokens', 'Active hours']) await click(button(label, $('.seg')));

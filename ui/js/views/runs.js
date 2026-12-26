@@ -67,6 +67,7 @@
     const total = durations.reduce((a, b) => a + b, 0);
     const long = durations.filter(d => d > 600);
     const interrupts = runs.reduce((a, r) => a + (r.interrupts || 0), 0);
+    const nothing = !runs.length;
     const sources = runs.reduce((a, r) => { a[r.dur_source] = (a[r.dur_source] || 0) + 1; return a; }, {});
     const share = key => (runs.length ? fmt.num((sources[key] || 0) / runs.length * 100, 0) + '%' : '—');
     const wall = t => CC.wall(data.summary, t);
@@ -100,6 +101,7 @@
     ];
     const number = (label, key, fallback) => html`<label class="muted small">${label}
       <input type="number" min="1" value=${state[key]} onChange=${e => CC.state.set({ [key]: num(e.currentTarget.value, fallback) })} /></label>`;
+    if (nothing) return html`<${ui.Card}><${ui.Empty} text="No runs in this date range and project selection." /><//>`;
     return html`
       <div class="mini top">${cards.map(([label, value, sub]) => html`<div><div class="muted small">${label}</div><b>${value}</b><div class="muted small">${sub}</div></div>`)}</div>
       <p class="muted small">Run time comes from Claude Code’s own turn records (${share('recorded')} of runs), from gaps between events where there is none

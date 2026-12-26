@@ -54,6 +54,15 @@
       // keep only values of the right kind: an old or hand-edited blob must not break the page
       if (d === null ? v === null || typeof v === 'string' || Array.isArray(v) : Array.isArray(d) ? Array.isArray(v) : typeof v === typeof d) out[key] = v;
     }
+    // rules must be usable, and the cost column has been renamed
+    out.mergeRules = out.mergeRules.filter(r => r && typeof r.pattern === 'string' && typeof r.label === 'string');
+    out.omitRules = out.omitRules.filter(r => typeof r === 'string');
+    const renamed = key => (key === 'cost' ? 'cost_usd' : key);
+    if (out.sesCols) out.sesCols = out.sesCols.map(renamed);
+    for (const key of ['sesSort', 'projSort', 'runsSort']) {
+      if (!out[key] || typeof out[key].key !== 'string') out[key] = s[key];
+    }
+    out.sesSort = { ...out.sesSort, key: renamed(out.sesSort.key) };
     if (saved.allSelected === false && Array.isArray(saved.projects)) out.projects = saved.projects;
     if (known(saved.quickPreset)) out.preset = saved.quickPreset;
     else if (saved.from && saved.to) Object.assign(out, { preset: null, from: saved.from, to: saved.to });
@@ -69,7 +78,7 @@
     for (const pair of (query || '').split('&')) {
       const [k, v] = pair.split('=');
       if (k === 'p' && known(v)) out.preset = v;
-      else if (k === 'r') { const [from, to] = v.split('..'); Object.assign(out, { preset: null, from, to }); }
+      else if (k === 'r') { const [from, to] = String(v || '').split('..'); Object.assign(out, { preset: null, from, to }); }
       else if (k === 'dim' && /^[a-z]+$/.test(v)) out.dim = v;
       else if (k === 'metric' && /^[a-z]+$/.test(v)) out.metric = v;
     }

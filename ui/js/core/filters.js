@@ -49,6 +49,7 @@
       const to = D.add(F.from, -1);
       const from = D.add(to, -(days - 1));
       if (data.summary.scan_from && from < data.summary.scan_from) return null;
+      if (data.summary.earliest && to < data.summary.earliest) return null; // before any data at all
       const now = nowOf(data);
       // an unfinished last day is compared with the matching day up to the same time
       const cut = now && F.to >= now.date ? { date: D.add(now.date, -days), minute: now.minute } : null;

@@ -615,6 +615,7 @@ struct Event {
     interrupted: bool,       // "[Request interrupted by user...]" marker
     tool_result: bool,       // user line carrying a tool_result block: the answer to a tool call
     sidechain: bool,         // subagent traffic: never part of a main-session run
+    wake: bool,              // a background task's notification: it starts a new turn inside a run
     uuid: Option<String>,
     copied: bool, // history copied from another transcript (resume / fork): counted there, not here
     reply: bool, // the one line that stands for a model response (same line that carries its usage)
@@ -1483,6 +1484,10 @@ fn parse_event(v: &Value) -> Option<Event> {
         tool_result,
         sidechain,
         uuid: v.get("uuid").and_then(Value::as_str).map(String::from),
+        wake: typ == "user"
+            && v.pointer("/message/content")
+                .and_then(Value::as_str)
+                .is_some_and(|t| t.starts_with("<task-notification")),
         copied: false,
         reply: false,
         turn,
@@ -1751,6 +1756,7 @@ struct Tick {
     t: i64,            // unix seconds
     bash: bool,        // an assistant line that called the Bash tool
     tool_result: bool, // a user line answering a tool call
+    wake: bool,        // see `Event::wake`
 }
 
 impl Tick {
@@ -1759,6 +1765,7 @@ impl Tick {
             t: e.dt_utc.timestamp(),
             bash: e.tools.iter().any(|n| n == "Bash"),
             tool_result: e.tool_result,
+            wake: e.wake,
         }
     }
 }
@@ -1823,6 +1830,15 @@ fn run_segments(
             Some(ms) => {
                 recorded = true;
                 let start = (at - ms / 1000).max(floor);
+                // A record covers its own turn only. If the run was woken again before the recorded
+                // stretch began, what came before that wake is an earlier turn with no record.
+                let woken = (done + 1..upto)
+                    .rev()
+                    .find(|&i| ticks[i].wake && ticks[i].t <= start + 5);
+                if let Some(i) = woken {
+                    guessed |= i - done > 1;
+                    segs.extend(steps(&ticks[done..i], gap_sec));
+                }
                 if at > start {
                     segs.extend(subtract_intervals((start, at), waits));
                 }
@@ -3593,6 +3609,18 @@ mod run_tests {
     }
 
     #[test]
+    fn an_unrecorded_turn_before_a_recorded_one_is_still_counted() {
+        let woken = row(
+            1800,
+            json!({"type": "user", "message": {"content": "<task-notification>done</task-notification>"}}),
+        );
+        let mut events = vec![asked(0)];
+        events.extend((1..=10).map(|m| says(m * 60)));
+        events.extend([woken, says(1810), took(1810, json!(10_000))]);
+        assert_eq!(run_of(&events), (610, "mixed"));
+    }
+
+    #[test]
     fn overlapping_records_are_not_counted_twice() {
         let events = [
             asked(0),
@@ -3627,6 +3655,7 @@ mod run_tests {
             interrupted: false,
             tool_result: false,
             sidechain: false,
+            wake: false,
             uuid: None,
             copied: false,
             reply: false,
@@ -4041,6 +4070,7 @@ mod run_tests {
             t,
             bash,
             tool_result,
+            wake: false,
         }
     }
 

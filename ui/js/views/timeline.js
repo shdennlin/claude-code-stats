@@ -37,7 +37,7 @@
         const stacked = (metric, name, color) => ({ name, color, stack: 'agents', data: get(F, metric).map(p => [p.t, p.v]) });
         tracks.push({ key, title: title + ' (main + sub-agent)', format: hours,
           series: [stacked('agentMain', 'main agent', C.agentMain), stacked('agentSub', 'sub-agents', C.agentSub)] });
-      } else if (data.quota) {
+      } else if (CC.select.burn.sampled(data)) {
         tracks.push(quotaTrack(data, F, state, bucket));
       }
     }
@@ -93,7 +93,7 @@
     const span = view ? (view[1] - view[0]) / DAY : F.days;
     const bucket = state.bucket === 'auto' ? autoBucket(Math.ceil(span)) : state.bucket;
     const tracks = useMemo(() => build(data, F, state, bucket), [data, state, bucket]);
-    const option = useMemo(() => CC.charts.timeline.option(tracks, { from, to, zoom: view }), [tracks, view && view[0], view && view[1]]);
+    const option = useMemo(() => CC.charts.timeline.option(tracks, { from, to, step: HOURS[bucket] * 3600, zoom: view }), [tracks, view && view[0], view && view[1]]);
     const events = {
       datazoom: (_, chart) => {
         const z = chart.getOption().dataZoom[0];
@@ -106,17 +106,18 @@
     const toggle = (key, on) => CC.state.set({ hidden: on ? state.hidden.filter(k => k !== key) : [...state.hidden, key] });
     const apply = () => {
       const day = t => new Date(t * 1000).toISOString().slice(0, 10);
-      CC.state.set({ from: day(view[0]), to: day(view[1] - 1) });
+      CC.state.set({ from: day(Math.max(from, view[0] + HOURS[bucket] * 1800)), to: day(Math.min(to, view[1]) - 1) });
       setZoom(null);
     };
+    if (!CC.select.time.rows(data, F).length) return html`<${ui.Card} title="Timeline"><${ui.Empty} /><//>`;
     return html`
       <${ui.Card} title="Timeline" help="Every track shares one time axis: the same position is the same moment. Scroll or pinch to zoom, drag to move, click a point for that day."
         note=${'step ' + bucket}
         actions=${html`<${ui.Seg} label="Step" options=${[['auto', 'Auto'], ['1h', '1h'], ['3h', '3h'], ['1d', '1d'], ['1w', '1w']]} value=${state.bucket}
           onChange=${v => CC.state.set({ bucket: v })} />
-          ${data.quota && html`<${ui.Seg} label="Quota units" options=${[[false, 'Actual'], [true, 'Normal quota']]} value=${state.burnNorm}
+          ${CC.select.burn.sampled(data) && html`<${ui.Seg} label="Quota units" options=${[[false, 'Actual'], [true, 'Normal quota']]} value=${state.burnNorm}
             onChange=${v => CC.state.set({ burnNorm: v })} />`}`}>
-        <div class="toggles">${TRACKS.filter(([key]) => (key !== 'quota' || data.quota) && (key !== 'merges' || (data.runs_git && data.runs_git.enabled)))
+        <div class="toggles">${TRACKS.filter(([key]) => (key !== 'quota' || CC.select.burn.sampled(data)) && (key !== 'merges' || (data.runs_git && data.runs_git.enabled)))
           .map(([key, label]) => html`<${ui.Check} label=${label} checked=${!state.hidden.includes(key)} onChange=${on => toggle(key, on)} />`)}
           ${view && html`<button type="button" onClick=${apply}>Use this range as the filter</button>
             <button type="button" class="link" onClick=${() => setZoom(null)}>Show all</button>`}</div>

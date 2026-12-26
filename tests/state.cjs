@@ -78,4 +78,12 @@ s.CC.state.set({ tab: 'rhythm' });
 assert.equal(heard, 2);
 assert.deepEqual(plain([s.get().omitRules, s.get().projects, s.get().preset]), [[], null, '3m']);
 assert.equal(s.CC.state.filter().from, '2026-09-25');
+// a mangled link or an old blob must still open the page
+assert.equal(boot({ hash: '#now?r' }).get().tab, 'now');
+s = boot({ storage: storage({ 'cc-stats-v1': JSON.stringify({ sesCols: ['title', 'cost'], sesSort: { key: 'cost', dir: 1 },
+  mergeRules: [null, { pattern: 'a', label: 'b' }], omitRules: [null, 'c'], projSort: null }) }) });
+assert.deepEqual(plain(s.get().sesCols), ['title', 'cost_usd'], 'the old name of the cost column');
+assert.deepEqual(plain(s.get().sesSort), { key: 'cost_usd', dir: 1 });
+assert.deepEqual(plain([s.get().mergeRules, s.get().omitRules]), [[{ pattern: 'a', label: 'b' }], ['c']]);
+assert.equal(s.get().projSort.key, 'active_sec');
 console.log('state: ok');

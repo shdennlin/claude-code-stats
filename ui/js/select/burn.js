@@ -165,5 +165,8 @@
     return { costHours, covered, estimate, quotaValue, quotaWeeks, weekCurves, weekTotal, reading, burnBuckets, burnChange, midnight };
   }
 
-  CC.select.burn = { make, WEEK_SEC };
+  // Whether there is anything to draw: with no source at all `quota` is present but empty.
+  const sampled = data => !!data.quota && Object.values(data.quota.series || {}).some(s => s.length);
+
+  CC.select.burn = { make, sampled, WEEK_SEC };
 })();

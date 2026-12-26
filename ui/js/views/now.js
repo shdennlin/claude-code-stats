@@ -98,7 +98,7 @@
   }
 
   function burnDetails(data, F, state, B, now) {
-    const quota = data.quota;
+    const quota = CC.select.burn.sampled(data) ? data.quota : null;
     const rows = CC.select.time.rows(data, CC.filters.make(data, { from: data.summary.earliest, to: data.summary.latest, projects: F.projects, mergeRules: F.mergeRules, omitRules: F.omitRules }));
     const arrow = p => (p === null ? '—' : (p >= 0 ? '▲ ' : '▼ ') + fmt.num(Math.abs(p), 0) + '%');
     const cards = [];
@@ -128,7 +128,7 @@
         ]} />`}
         ${quota && html`<p class="muted small">Estimates use only this machine’s transcripts, so usage elsewhere on the account makes them too low.
           ${quota.costs_complete === false ? ' No window estimate: this report was made with --project.' : ''}
-          ${(quota.notes || []).join(' ')}</p>`}
+          ${(quota.notes || []).map(note => ' ' + note + '.')}</p>`}
       <//>`;
   }
 
@@ -136,7 +136,7 @@
     if (!F.previous()) return null;
     const blocks = [['project', 'Projects'], ['model', 'Models'], ['skill', 'Skills']].map(([dim, title]) => {
       const rows = CC.select.breakdown.rank(data, F, dim, 'cost').filter(r => r.prev !== null)
-        .map(r => ({ ...r, change: r.value - r.prev })).filter(r => Math.abs(r.change) > 0.005)
+        .map(r => ({ ...r, change: r.compared - r.prev })).filter(r => Math.abs(r.change) > 0.005)
         .sort((a, b) => Math.abs(b.change) - Math.abs(a.change)).slice(0, 3);
       return { dim, title, rows };
     }).filter(b => b.rows.length);
