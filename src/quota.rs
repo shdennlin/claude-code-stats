@@ -294,6 +294,37 @@ pub fn derive(samples: &[Sample]) -> QuotaReport {
     report
 }
 
+/// Imports both sources into the archive and derives the report. Never fails: problems become notes.
+pub fn load(home: &Path) -> QuotaReport {
+    let mut notes = Vec::new();
+    let mut incoming = Vec::new();
+    match fs::read_to_string(home.join(".local/share/claude-rate-limits/history.jsonl")) {
+        Ok(text) => incoming.extend(parse_live(&text)),
+        Err(e) => notes.push(format!("status line history not read: {e}")),
+    }
+    let syrtis =
+        home.join("Library/Application Support/com.nyanako.tokenbar/quota-pace-history-v3.json");
+    match fs::read_to_string(syrtis)
+        .map_err(anyhow::Error::from)
+        .and_then(|text| parse_syrtis(&text))
+    {
+        Ok(samples) => incoming.extend(samples),
+        Err(e) => notes.push(format!("Syrtis history not read: {e:#}")),
+    }
+    let samples = archive(
+        &home.join(".local/share/cc-stats/quota-history.jsonl"),
+        &incoming,
+    )
+    .unwrap_or_else(|e| {
+        notes.push(format!("archive not updated: {e:#}"));
+        incoming.sort_by_key(|s| (s.w, s.t));
+        incoming
+    });
+    let mut report = derive(&prefer_live(samples));
+    report.notes = notes;
+    report
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -94,7 +94,7 @@ class RunsRegression(unittest.TestCase):
             path = base / 'projects' / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(''.join(json.dumps(r) + '\n' for r in rows))
-        subprocess.run([str(BIN), '--dir', str(base / 'projects'), '--out', str(base / 'out'),
+        subprocess.run([str(BIN), '--no-quota', '--dir', str(base / 'projects'), '--out', str(base / 'out'),
                         '--all', '--tz', 'UTC', '--format', 'json'], capture_output=True, text=True, check=True)
         cls.data_path = base / 'out/data.json'
         cls.data = json.loads(cls.data_path.read_text())
@@ -162,7 +162,7 @@ class RunsRegression(unittest.TestCase):
     def test_run_exclude_drops_a_command_on_request(self):
         with tempfile.TemporaryDirectory(prefix='cc-stats-runs-ex-') as tmp:
             out = Path(tmp) / 'out'
-            subprocess.run([str(BIN), '--dir', str(self.data_path.parents[1] / 'projects'), '--out', str(out), '--all',
+            subprocess.run([str(BIN), '--no-quota', '--dir', str(self.data_path.parents[1] / 'projects'), '--out', str(out), '--all',
                             '--tz', 'UTC', '--format', 'json', '--run-exclude', 'GOAL'], capture_output=True, text=True, check=True)
             names = {t['name'] for t in json.loads((out / 'data.json').read_text())['by_trigger']}
         self.assertNotIn('goal', names)
@@ -201,7 +201,7 @@ class BashWaitRegression(unittest.TestCase):
         path = base / 'projects/proj-bash/s.jsonl'
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(''.join(json.dumps(r) + '\n' for r in rows))
-        subprocess.run([str(BIN), '--dir', str(base / 'projects'), '--out', str(base / 'out'),
+        subprocess.run([str(BIN), '--no-quota', '--dir', str(base / 'projects'), '--out', str(base / 'out'),
                         '--all', '--tz', 'UTC', '--format', 'json'], capture_output=True, text=True, check=True)
         cls.data = json.loads((base / 'out/data.json').read_text())
 
@@ -232,7 +232,7 @@ class HeatmapRegression(unittest.TestCase):
         path = base / 'projects/proj-heat/s.jsonl'
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(''.join(json.dumps(r) + '\n' for r in rows))
-        subprocess.run([str(BIN), '--dir', str(base / 'projects'), '--out', str(base / 'out'),
+        subprocess.run([str(BIN), '--no-quota', '--dir', str(base / 'projects'), '--out', str(base / 'out'),
                         '--all', '--tz', 'UTC', '--format', 'json'], capture_output=True, text=True, check=True)
         cls.data = json.loads((base / 'out/data.json').read_text())
         cls.cells = {(c['weekday'], c['hour']): c for c in cls.data['runs_heat']}
@@ -268,7 +268,7 @@ class ReportEmbedding(unittest.TestCase):
         path = base / 'projects/proj-x/s.jsonl'
         path.parent.mkdir(parents=True)
         path.write_text(''.join(json.dumps(r) + '\n' for r in rows))
-        subprocess.run([str(BIN), '--dir', str(base / 'projects'), '--out', str(base / 'out'), '--all', '--tz', 'UTC'],
+        subprocess.run([str(BIN), '--no-quota', '--dir', str(base / 'projects'), '--out', str(base / 'out'), '--all', '--tz', 'UTC'],
                        capture_output=True, text=True, check=True)
         cls.html = (base / 'out/report.html').read_text()
         cls.template = (ROOT / 'templates/report.html').read_text()

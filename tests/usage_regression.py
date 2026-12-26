@@ -42,7 +42,7 @@ class UsageRegression(unittest.TestCase):
                 path = base / 'projects' / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(''.join(json.dumps(r) + '\n' for r in records))
-            subprocess.run([str(BIN), '--dir', str(base / 'projects'), '--out',
+            subprocess.run([str(BIN), '--no-quota', '--dir', str(base / 'projects'), '--out',
                             str(base / 'out'), '--all', '--tz', '+08:00', *args],
                            capture_output=True, text=True, check=True)
             return json.loads((base / 'out/data.json').read_text())

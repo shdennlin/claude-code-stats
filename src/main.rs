@@ -110,6 +110,10 @@ struct Args {
     /// with "branch-NN" (keeps main/master/develop/HEAD).
     #[arg(long)]
     anonymize: bool,
+
+    /// Do not read or archive quota history (5h / weekly / Fable percentages). Implied by --anonymize.
+    #[arg(long)]
+    no_quota: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -1046,6 +1050,8 @@ struct Report {
     runs_weekly_total: Vec<WeeklyTotal>, // week: agent hours, wall-clock hours, parallelism, what landed
     runs_heat: Vec<HeatCell>, // weekday x local hour: when agents work, and how many at once
     runs_git: git_outcomes::GitSummary, // which repos and authors the merge/commit counts cover
+    #[serde(skip_serializing_if = "Option::is_none")]
+    quota: Option<quota::QuotaReport>, // account-wide: ignores --project / --from / --to
 }
 
 fn expand_tilde(p: &str) -> PathBuf {
@@ -2761,7 +2767,14 @@ fn run() -> Result<()> {
         runs_heat: heatmap(&working_threads(&run_builds, &sub_work), tz()),
         runs_git: outcomes.summary,
         runs: Vec::new(),
+        quota: (!args.no_quota && !args.anonymize)
+            .then(dirs_home)
+            .flatten()
+            .map(|home| quota::load(&home)),
     };
+    for note in report.quota.iter().flat_map(|q| &q.notes) {
+        eprintln!("warning: quota: {note}");
+    }
     report.runs = run_builds.into_iter().map(|b| b.run).collect();
     report.by_trigger = summarize_triggers(&report.runs);
     report.runs_weekly = weekly_triggers(&report.runs);

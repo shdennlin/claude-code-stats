@@ -52,4 +52,5 @@ jobs:
         run: |
           python3 tests/runs_regression.py
           python3 tests/outcomes_regression.py
+          python3 tests/quota_regression.py
           node tests/runs_view.cjs
