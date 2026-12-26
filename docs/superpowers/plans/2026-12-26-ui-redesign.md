@@ -293,10 +293,10 @@ by_branch[].project、runs[].dur_source、runs_git.prs_by_subject_only、quota.f
 
 **Produces:** `pub fn scan(dir: &Path, threads: usize) -> Vec<(PathBuf, SessionMeta, Vec<Event>)>`，依路徑排序。
 
-- [ ] 測試：`CC_STATS_THREADS=1` 與 `=8` 的輸出相同（去掉 `generated_at`）。
-- [ ] 實作：收集並排序路徑，`std::thread::scope` + atomic index 分派，結果放回原位。
-- [ ] 量測：wall time ≤ 基準 40%（8 核以上）；未達到就用 `sample <pid>` 找瓶頸處理後再量，仍未達到則記錄原因。
-- [ ] 與 golden 相同。Commit。
+- [x] 測試：`CC_STATS_THREADS=1` 與 `=8` 的輸出相同（去掉 `generated_at`）。
+- [x] 實作：收集並排序路徑，`std::thread::scope` + atomic index 分派，結果放回原位。
+- [x] 量測：wall time ≤ 基準 40%（8 核以上）；未達到就用 `sample <pid>` 找瓶頸處理後再量，仍未達到則記錄原因。
+- [x] 與 golden 相同。Commit。
 
 ### Task 3: 拆分模板（行為不變）
 

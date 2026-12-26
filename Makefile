@@ -30,6 +30,7 @@ test: ## Run unit and report regression tests
 	python3 tests/outcomes_regression.py
 	python3 tests/quota_regression.py
 	python3 tests/anonymize_regression.py
+	python3 tests/scan_regression.py
 	node tests/report_dates.cjs
 	node tests/runs_view.cjs
 	node tests/burn_view.cjs

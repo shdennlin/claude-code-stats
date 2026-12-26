@@ -3,12 +3,11 @@ use chrono::{DateTime, Datelike, FixedOffset, Local, NaiveDate, TimeZone, Timeli
 use clap::Parser;
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use walkdir::WalkDir;
 
 static TZ: OnceLock<FixedOffset> = OnceLock::new();
 fn tz() -> &'static FixedOffset {
@@ -18,6 +17,7 @@ fn tz() -> &'static FixedOffset {
 mod anonymize;
 mod git_outcomes;
 mod quota;
+mod scan;
 
 const REPORT_HTML_TEMPLATE: &str = include_str!("../templates/report.html");
 
@@ -706,50 +706,55 @@ struct SessionDay {
 // Retain every event for activity/tool metrics, but charge API usage only once.
 // Syrtis/tokscale-core uses message.id + requestId and per-field maxima.
 fn deduplicate_usage(sessions: &mut [(PathBuf, SessionMeta, Vec<Event>)]) {
-    let mut snapshots: BTreeMap<String, (usize, usize, Tokens, Value)> = BTreeMap::new();
+    // Positions and borrows only: cloning every usage object was a large part of the run time.
+    struct Snapshot<'a> {
+        owner: (usize, usize),
+        owner_at: DateTime<Utc>,
+        tokens: Tokens,
+        /// The usage object with the most output tokens.
+        usage: &'a Value,
+        usage_output: u64,
+        /// The last valid value seen for each billing modifier.
+        modifiers: [Option<&'a str>; 2],
+    }
+    const MODIFIERS: [(&str, [&str; 2]); 2] = [
+        ("speed", ["fast", "standard"]),
+        ("inference_geo", ["us", "global"]),
+    ];
+
+    let mut snapshots: HashMap<&str, Snapshot> = HashMap::new();
     for (si, (_, _, events)) in sessions.iter().enumerate() {
         for (ei, e) in events.iter().enumerate() {
             let (Some(key), Some(usage)) = (&e.billing_key, &e.usage) else {
                 continue;
             };
-            let snapshot = snapshots
-                .entry(key.clone())
-                .or_insert_with(|| (si, ei, e.tokens, usage.clone()));
-            let first = &sessions[snapshot.0].2[snapshot.1];
-            if e.dt_utc < first.dt_utc {
-                snapshot.0 = si;
-                snapshot.1 = ei;
+            let snapshot = snapshots.entry(key).or_insert_with(|| Snapshot {
+                owner: (si, ei),
+                owner_at: e.dt_utc,
+                tokens: e.tokens,
+                usage,
+                usage_output: e.tokens.output,
+                modifiers: [None, None],
+            });
+            if e.dt_utc < snapshot.owner_at {
+                snapshot.owner = (si, ei);
+                snapshot.owner_at = e.dt_utc;
             }
             // Billing modifiers can arrive without increasing token counts.
             // Preserve known values when a more complete usage omits them.
-            let modifiers: Vec<_> = ["speed", "inference_geo"]
-                .into_iter()
-                .filter_map(|key| {
-                    let valid = |value: &Value| {
-                        value
-                            .as_str()
-                            .filter(|v| match key {
-                                "speed" => matches!(*v, "fast" | "standard"),
-                                _ => matches!(*v, "us" | "global"),
-                            })
-                            .map(str::to_string)
-                    };
-                    usage
-                        .get(key)
-                        .and_then(valid)
-                        .or_else(|| snapshot.3.get(key).and_then(valid))
-                        .map(|value| (key, value))
-                })
-                .collect();
-            if e.tokens.output > snapshot.2.output {
-                snapshot.3 = usage.clone();
-            }
-            if let Some(object) = snapshot.3.as_object_mut() {
-                for (key, value) in modifiers {
-                    object.insert(key.to_string(), Value::String(value));
+            for ((name, allowed), known) in MODIFIERS.iter().zip(&mut snapshot.modifiers) {
+                if let Some(v) = usage.get(name).and_then(Value::as_str) {
+                    if allowed.contains(&v) {
+                        *known = Some(v);
+                    }
                 }
             }
-            let t = &mut snapshot.2;
+            // `tokens.output` holds the running maximum, so this is "more output than any before".
+            if e.tokens.output > snapshot.usage_output {
+                snapshot.usage = usage;
+                snapshot.usage_output = e.tokens.output;
+            }
+            let t = &mut snapshot.tokens;
             t.input = t.input.max(e.tokens.input);
             t.output = t.output.max(e.tokens.output);
             // Later snapshots can add TTL details without adding cache writes.
@@ -764,6 +769,20 @@ fn deduplicate_usage(sessions: &mut [(PathBuf, SessionMeta, Vec<Event>)]) {
             t.iterations = t.iterations.max(e.tokens.iterations);
         }
     }
+    let owners: Vec<((usize, usize), Tokens, Value)> = snapshots
+        .into_values()
+        .map(|s| {
+            let mut usage = s.usage.clone();
+            if let Some(object) = usage.as_object_mut() {
+                for ((name, _), value) in MODIFIERS.iter().zip(s.modifiers) {
+                    if let Some(value) = value {
+                        object.insert(name.to_string(), Value::String(value.to_string()));
+                    }
+                }
+            }
+            (s.owner, s.tokens, usage)
+        })
+        .collect();
     for (_, _, events) in sessions.iter_mut() {
         for e in events {
             if e.billing_key.is_some() && e.usage.is_some() {
@@ -773,7 +792,7 @@ fn deduplicate_usage(sessions: &mut [(PathBuf, SessionMeta, Vec<Event>)]) {
             }
         }
     }
-    for (_, (si, ei, tokens, usage)) in snapshots {
+    for ((si, ei), tokens, usage) in owners {
         let e = &mut sessions[si].2[ei];
         e.tokens = tokens;
         e.cost_usd = usage_cost_usd(&usage, e.model.as_deref().unwrap_or(""), &tokens);
@@ -844,18 +863,16 @@ fn build_session_days(
         by_weekday: vec![0; 7],
         ..Default::default()
     };
+    // Formatting a timestamp is slow: keep each day's first and last event and format those once.
+    let mut spans: BTreeMap<String, (DateTime<Utc>, DateTime<Utc>)> = BTreeMap::new();
     for e in events {
-        let day = days.entry(date_key(e.dt_utc)).or_insert_with(&blank);
+        let key = date_key(e.dt_utc);
+        let day = days.entry(key.clone()).or_insert_with(&blank);
         let event_hour = e.dt_utc.with_timezone(tz()).hour() as usize;
         day.by_hour_output[event_hour] += e.tokens.output;
         day.by_hour_cost[event_hour] += e.cost_usd;
-        let ts = fmt_dt(e.dt_utc);
-        if day.start.is_empty() || ts < day.start {
-            day.start = ts.clone();
-        }
-        if day.end.is_empty() || ts > day.end {
-            day.end = ts;
-        }
+        let seen = spans.entry(key).or_insert((e.dt_utc, e.dt_utc));
+        *seen = (seen.0.min(e.dt_utc), seen.1.max(e.dt_utc));
         day.messages += 1;
         day.tokens.add(&e.tokens);
         day.cost_usd += e.cost_usd;
@@ -892,6 +909,12 @@ fn build_session_days(
             attr.messages += 1;
             attr.tokens.add(&e.tokens);
             attr.cost_usd += e.cost_usd;
+        }
+    }
+    for (key, (first, last)) in spans {
+        if let Some(day) = days.get_mut(&key) {
+            day.start = fmt_dt(first);
+            day.end = fmt_dt(last);
         }
     }
     for (start, end, branch) in intervals {
@@ -1336,7 +1359,7 @@ fn fmt_dt(dt: DateTime<Utc>) -> String {
 }
 
 fn date_key(dt: DateTime<Utc>) -> String {
-    dt.with_timezone(tz()).format("%Y-%m-%d").to_string()
+    dt.with_timezone(tz()).date_naive().to_string() // same text as %Y-%m-%d, without parsing a format
 }
 
 fn within_range(d: &str, from: &Option<NaiveDate>, to: &Option<NaiveDate>) -> bool {
@@ -2107,17 +2130,7 @@ fn run() -> Result<()> {
         from = today.checked_sub_signed(chrono::Duration::days(args.days));
     }
 
-    let mut loaded = Vec::new();
-    for jsonl in WalkDir::new(&projects_dir)
-        .into_iter()
-        .filter_map(|e| e.ok())
-        .filter(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
-    {
-        if let Some((meta, events)) = process_jsonl(jsonl.path()) {
-            loaded.push((jsonl.into_path(), meta, events));
-        }
-    }
-    loaded.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut loaded = scan::scan(&projects_dir, scan::thread_count());
     deduplicate_usage(&mut loaded);
 
     // Per-project aggregates
@@ -2799,7 +2812,7 @@ fn run() -> Result<()> {
 }
 
 fn write_csv(out: &Path, r: &Report) -> Result<()> {
-    let mut f = File::create(out.join("daily.csv"))?;
+    let mut f = BufWriter::new(File::create(out.join("daily.csv"))?);
     writeln!(f, "date,active_sec,messages,sessions,cost_usd,tokens_total")?;
     for d in &r.daily {
         writeln!(
@@ -2814,7 +2827,9 @@ fn write_csv(out: &Path, r: &Report) -> Result<()> {
         )?;
     }
 
-    let mut f = File::create(out.join("projects.csv"))?;
+    f.flush()?;
+
+    let mut f = BufWriter::new(File::create(out.join("projects.csv"))?);
     writeln!(
         f,
         "project,active_sec,total_sec,sessions,messages,cost_usd,tokens_total"
@@ -2833,7 +2848,9 @@ fn write_csv(out: &Path, r: &Report) -> Result<()> {
         )?;
     }
 
-    let mut f = File::create(out.join("sessions.csv"))?;
+    f.flush()?;
+
+    let mut f = BufWriter::new(File::create(out.join("sessions.csv"))?);
     writeln!(
         f,
         "project,session_id,start,end,active_sec,total_sec,messages,cost_usd,tokens_total"
@@ -2853,6 +2870,7 @@ fn write_csv(out: &Path, r: &Report) -> Result<()> {
             s.tokens.total()
         )?;
     }
+    f.flush()?;
     println!(
         "wrote {}/daily.csv projects.csv sessions.csv",
         out.display()
