@@ -8,10 +8,10 @@ const data = {summary: {earliest:'2026-10-01', latest:'2026-10-02', tz_offset:'+
   sessions: [], session_days: [], projects: [], daily: []};
 const context = vm.createContext({console});
 vm.runInContext(script.replace('/*__CC_STATS_DATA__*/null', JSON.stringify(data)) +
-  '\nglobalThis.api={burnBuckets, burnChange, weekTotal, quotaValue};', context);
-const {burnBuckets, burnChange, weekTotal, quotaValue} = context.api;
+  '\nglobalThis.api={burnBuckets, burnChange, weekTotal, quotaValue, quotaWeeks};', context);
+const {burnBuckets, burnChange, weekTotal, quotaValue, quotaWeeks} = context.api;
 // results come from another realm: compare them as plain JSON
-const same = (a, b, m) => assert.deepEqual(JSON.parse(JSON.stringify(a)), b, m);
+const same = (a, b, m = 'same JSON') => assert.deepEqual(JSON.parse(JSON.stringify(a)), b, m);
 
 const at = iso => Date.parse(iso) / 1000;
 const local = hm => at(`2026-10-01T${hm}:00+08:00`);
@@ -64,5 +64,13 @@ q = quota({week: [inc(local('01:10'), 40), inc(local('02:10'), 40), inc(local('0
 same(quotaValue([row('2026-10-01', {1: 46, 2: 50, 3: 500})], q, 'week'), {usd: 120, pctSeen: 80});
 assert.equal(quotaValue(rows, quota({week: [inc(local('01:10'), 49)]}), 'week'), null, 'too little to extrapolate from');
 assert.equal(quotaValue(rows, null, 'week'), null);
+
+// ---- one row per week between scheduled resets ----
+q = quota({week: [inc(local('01:10'), 60), inc(local('02:10'), 30, 60), inc(local('03:10'), 30, 60)]},
+  [{t: local('02:10'), kind: 'scheduled'}]);
+same(quotaWeeks([row('2026-10-01', {1: 6, 2: 12, 3: 12})], q),
+  [{from: local('01:10'), burned: 60, usd: 10}, {from: local('02:10'), burned: 120, usd: 20}]);
+assert.equal(quotaWeeks(rows, quota({week: [inc(local('01:10'), 10)]}))[0].usd, null);
+same(quotaWeeks(rows, null), []);
 
 console.log('Burn view: buckets, rate of change, week totals and window estimate behave.');

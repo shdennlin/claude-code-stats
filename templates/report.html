@@ -179,6 +179,21 @@
 <div id="view-overview" class="view">
   <section class="row" id="summary-cards"></section>
 
+  <section class="panel" style="margin-bottom:16px">
+    <h2>Burn rate <span class="muted" style="font-size:12px;font-weight:normal">— API-equivalent $ and quota percent per hour (scan TZ)</span></h2>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px" id="burn-controls">
+      <button data-size="1" style="width:auto">1h</button>
+      <button data-size="3" style="width:auto">3h</button>
+      <button data-size="24" style="width:auto">1d</button>
+      <button data-norm="0" style="width:auto;margin-left:12px">Actual</button>
+      <button data-norm="1" style="width:auto">Normal quota</button>
+    </div>
+    <div class="row" id="burn-cards" style="margin-bottom:10px"></div>
+    <div class="chart-wrap tall"><canvas id="ch-burn"></canvas></div>
+    <div class="muted" id="burn-note" style="font-size:12px;margin-top:8px"></div>
+    <table id="burn-weeks" style="margin-top:10px"></table>
+  </section>
+
   <section class="panel">
     <h2>Hours by day</h2>
     <div class="chart-wrap tall"><canvas id="ch-daily"></canvas></div>
@@ -445,6 +460,8 @@ function saveState() {
       sesFilter: state.sesFilter,
       sesLimit: state.sesLimit,
       hourMetric: state.hourMetric,
+      burnSize: state.burnSize,
+      burnNorm: state.burnNorm,
       view: state.view, runsGroup: state.runsGroup, runsMin: state.runsMin, runsTop: state.runsTop,
       runsMinWeek: state.runsMinWeek, runsPlain: state.runsPlain, runsSort: state.runsSort, runsPinned: state.runsPinned,
       runsSubagents: state.runsSubagents, runsOutcome: state.runsOutcome,
@@ -475,6 +492,8 @@ function loadState() {
     if (typeof s.sesFilter === 'string') state.sesFilter = s.sesFilter;
     if (typeof s.sesLimit === 'number') state.sesLimit = s.sesLimit;
     if (HOUR_METRICS[s.hourMetric]) state.hourMetric = s.hourMetric;
+    if ([1, 3, 24].includes(s.burnSize)) state.burnSize = s.burnSize;
+    if (typeof s.burnNorm === 'boolean') state.burnNorm = s.burnNorm;
     if (s.view === 'overview' || s.view === 'runs') state.view = s.view;
     if (s.runsGroup === 'trigger' || s.runsGroup === 'skill') state.runsGroup = s.runsGroup;
     for (const k of ['runsMin', 'runsTop', 'runsMinWeek']) if (Number.isFinite(s[k]) && s[k] > 0) state[k] = s[k];
@@ -647,6 +666,8 @@ const state = {
   sesCols: new Set(SES_COLS.filter(c => c.on).map(c => c.key)),
   sesFilter: '',
   sesLimit: 100,
+  burnSize: 3,           // burn chart bucket, hours: 1 | 3 | 24
+  burnNorm: false,       // quota percentages with the promo multiplier applied
   hourMetric: 'active',  // 'active' | 'output' | 'cost' — what the by-hour chart plots
   view: 'overview',      // 'overview' | 'runs'
   runsGroup: 'trigger',  // 'trigger' | 'skill'
@@ -811,6 +832,13 @@ function init() {
   if (sesFilterInput) {
     sesFilterInput.value = state.sesFilter;
     sesFilterInput.addEventListener('input', e => { state.sesFilter = e.target.value; render(); });
+  }
+  for (const b of document.querySelectorAll('#burn-controls button')) {
+    b.addEventListener('click', () => {
+      if (b.dataset.size) state.burnSize = Number(b.dataset.size);
+      else state.burnNorm = b.dataset.norm === '1';
+      saveState(); renderBurn();
+    });
   }
   const hourMetricSelect = document.getElementById('hour-metric');
   if (hourMetricSelect) {
@@ -1228,6 +1256,7 @@ function computeFiltered() {
 function render() {
   const f = computeFiltered();
   renderCards(f);
+  renderBurn();
   renderDaily(f);
   renderHour(f);
   renderWeekday(f);
@@ -1854,18 +1883,200 @@ function weekTotal(quota, window, now, normalized) {
 
 // What 100% of a window is worth in API-equivalent dollars, promo removed. `rows` must cover all projects.
 function quotaValue(rows, quota, window) {
+  return windowEstimate(costHours(rows), quotaSeries(quota, window));
+}
+
+// One entry per week between scheduled resets: percent burned (promo removed) and the estimated size of a week.
+function quotaWeeks(rows, quota) {
+  const series = quotaSeries(quota, 'week');
+  if (!series.length) return [];
+  const cuts = quota.resets.filter(r => r.kind === 'scheduled').map(r => r.t).sort((a, b) => a - b);
+  const hours = costHours(rows), weeks = [];
+  let cut = 0, part = [];
+  const flush = () => {
+    if (!part.length) return;
+    const e = windowEstimate(hours, part);
+    weeks.push({from: part[0].t, burned: part.reduce((sum, i) => sum + i.norm, 0), usd: e && e.usd});
+    part = [];
+  };
+  for (const i of series) {
+    if (cut < cuts.length && i.t >= cuts[cut]) {
+      flush();
+      while (cut < cuts.length && i.t >= cuts[cut]) cut++;
+    }
+    part.push(i);
+  }
+  flush();
+  return weeks;
+}
+
+function windowEstimate(hours, increments) {
   const sampled = new Set();
   let pctSeen = 0;
   const off = tzOffsetSec();
   const hourOf = t => Math.floor((t + off) / 3600) * 3600 - off;
-  for (const i of quotaSeries(quota, window)) {
+  for (const i of increments) {
     if (i.gapped) continue;
     sampled.add(hourOf(i.t));
     pctSeen += i.norm;
   }
   if (pctSeen < 50) return null;   // integer percentages: less than this is mostly rounding
-  const usd = costHours(rows).reduce((sum, [t, v]) => sampled.has(t) ? sum + v : sum, 0);
+  const usd = hours.reduce((sum, [t, v]) => sampled.has(t) ? sum + v : sum, 0);
   return {usd: 100 * usd / pctSeen, pctSeen};
+}
+
+const BURN_LINES = [
+  {key: 'cost',  label: '$/h',       color: C_ACCENT,  axis: 'y'},
+  {key: 'h5',    label: '5h %/h',    color: C_GOOD,    axis: 'y1'},
+  {key: 'week',  label: 'Week %/h',  color: C_ACCENT2, axis: 'y1'},
+  {key: 'fable', label: 'Fable %/h', color: '#ffb454', axis: 'y1'},
+];
+const RESET_LABELS = {scheduled: 'weekly reset', extra: 'extra reset', fable: 'Fable reset'};
+
+// epoch seconds -> "MM-DD HH:MM" in the scan TZ
+const burnTime = t => new Date((t + tzOffsetSec()) * 1000).toISOString().slice(5, 16).replace('T', ' ');
+// the moment the report was generated, or the end of its data when --to cut it earlier
+function burnNow() {
+  const off = tzOffsetSec();
+  const generated = Date.parse(String(DATA.summary.generated_at).replace(' ', 'T') + 'Z') / 1000 - off;
+  const dataEnd = Date.parse(DATA.summary.latest + 'T00:00:00Z') / 1000 - off + 86400;
+  return Math.min(generated, dataEnd);
+}
+
+// reset markers and the promo band, drawn under the lines
+const burnMarks = {
+  id: 'burnMarks',
+  beforeDatasetsDraw(chart, _args, o) {
+    const {ctx, chartArea: a, scales: {x}} = chart;
+    if (!o.starts || !o.starts.length) return;
+    const size = o.size, first = o.starts[0], last = o.starts[o.starts.length - 1] + size;
+    const px = t => x.getPixelForValue(Math.floor((t - first) / size));
+    ctx.save();
+    for (const p of o.promos) {
+      if (p.to <= first || p.from >= last) continue;
+      const left = px(Math.max(p.from, first)), right = px(Math.min(p.to, last) - 1);
+      ctx.fillStyle = 'rgba(255,180,84,0.08)';
+      ctx.fillRect(left, a.top, Math.max(1, right - left), a.bottom - a.top);
+      ctx.fillStyle = C_TEXT;
+      ctx.fillText(p.mult + 'x quota', left + 4, a.bottom - 6);
+    }
+    let row = 0;
+    for (const r of o.resets) {
+      if (r.t < first || r.t >= last) continue;
+      const at = px(r.t);
+      ctx.strokeStyle = C_TEXT;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath(); ctx.moveTo(at, a.top); ctx.lineTo(at, a.bottom); ctx.stroke();
+      ctx.fillStyle = C_TEXT;
+      const text = RESET_LABELS[r.kind] || r.kind;
+      const fits = at + 3 + ctx.measureText(text).width <= a.right;
+      ctx.textAlign = fits ? 'left' : 'right';
+      ctx.fillText(text, fits ? at + 3 : at - 3, a.top + 10 + 12 * (row++ % 3));
+    }
+    ctx.restore();
+  },
+};
+
+function burnCard(label, val, sub) {
+  return el('div', {class: 'card'},
+    el('div', {class: 'label'}, label), el('div', {class: 'val'}, val), el('div', {class: 'sub'}, sub));
+}
+
+function renderBurn() {
+  const quota = DATA.quota || null;
+  const all = DATA.session_days || [];
+  const rows = mergedSessions().sessions.filter(s => state.projects.has(s.project));
+  const norm = state.burnNorm, size = state.burnSize, now = burnNow();
+  for (const b of document.querySelectorAll('#burn-controls button')) {
+    const on = b.dataset.size ? Number(b.dataset.size) === size : (b.dataset.norm === '1') === norm;
+    b.style.borderColor = on ? 'var(--accent)' : '';
+    b.style.color = on ? 'var(--accent)' : '';
+  }
+
+  const buckets = burnBuckets(rows, quota, size, state.from, state.to, norm, now);
+  const lines = BURN_LINES.filter(l => l.key === 'cost' || buckets.some(b => b[l.key] !== null));
+  makeChart('ch-burn', {
+    type: 'line',
+    data: {
+      labels: buckets.map(b => burnTime(b.start)),
+      datasets: lines.map(l => {
+        const data = buckets.map(b => b[l.key]);
+        return {
+          label: l.label, data, yAxisID: l.axis, borderColor: l.color, backgroundColor: l.color,
+          borderWidth: 1.5, spanGaps: false, pointHoverRadius: 4,
+          // a sample with no neighbour draws no line segment, so it needs a dot
+          pointRadius: data.map((v, i) => v !== null && data[i - 1] == null && data[i + 1] == null ? 2 : 0),
+        };
+      }),
+    },
+    options: {
+      maintainAspectRatio: false,
+      interaction: {mode: 'index', intersect: false},
+      scales: {
+        x:  {ticks: {color: C_TEXT, maxTicksLimit: 12}, grid: {color: C_GRID}},
+        y:  {beginAtZero: true, ticks: {color: C_TEXT, callback: v => '$' + v}, grid: {color: C_GRID}},
+        y1: {beginAtZero: true, position: 'right', display: lines.length > 1,
+             ticks: {color: C_TEXT, callback: v => v + '%'}, grid: {drawOnChartArea: false}},
+      },
+      plugins: {
+        legend: {labels: {color: C_TEXT}},
+        burnMarks: {starts: buckets.map(b => b.start), size: size * 3600,
+                    resets: quota ? quota.resets : [], promos: quota ? quota.promos : []},
+        tooltip: {callbacks: {
+          title: items => {
+            const b = buckets[items[0].dataIndex];
+            return burnTime(b.start) + ' – ' + burnTime(b.start + size * 3600);
+          },
+          label: item => item.dataset.label + ': ' + (item.dataset.yAxisID === 'y' ? fmtUSD(item.raw) : fmtNum(item.raw, 1) + '%'),
+          footer: items => 'spent in this slot: ' + fmtUSD(buckets[items[0].dataIndex].costTotal),
+        }},
+      },
+    },
+    plugins: [burnMarks],
+  });
+
+  const cards = document.getElementById('burn-cards');
+  clear(cards);
+  const arrow = p => p === null ? '—' : (p >= 0 ? '▲ ' : '▼ ') + fmtNum(Math.abs(p), 0) + '%';
+  const pctText = v => v === null ? '—' : fmtNum(v, 0) + '%';
+  for (const [span, label] of [[24, 'Last 24h'], [168, 'Last 7d']]) {
+    const c = burnChange(rows, quota, span, now, norm);
+    cards.appendChild(burnCard(label + ' vs before', arrow(c.cost.pct),
+      fmtUSD(c.cost.now) + ' (was ' + fmtUSD(c.cost.prev) + ')' +
+      (quota ? ' · week quota ' + arrow(c.week.pct) : '')));
+  }
+  if (quota) {
+    for (const [window, label] of [['week', 'Burned this week'], ['fable', 'Fable this week']]) {
+      const total = weekTotal(quota, window, now, norm);
+      if (total !== null) cards.appendChild(burnCard(label, pctText(total), 'includes what resets erased'));
+    }
+    for (const [window, label] of [['week', 'Full week ≈'], ['5h', 'Full 5h window ≈']]) {
+      const v = quotaValue(all, quota, window);
+      if (v) cards.appendChild(burnCard(label, '$' + fmtNum(v.usd, 0), 'estimate, promo removed, all recorded history'));
+    }
+  }
+
+  const table = document.getElementById('burn-weeks');
+  clear(table);
+  const weeks = quotaWeeks(all, quota).slice().reverse();
+  if (weeks.length) {
+    table.appendChild(el('tr', null, el('th', null, 'Week from'),
+      el('th', {class: 'num'}, 'Burned (normal quota)'), el('th', {class: 'num'}, 'Full week ≈')));
+    for (const w of weeks) {
+      table.appendChild(el('tr', null, el('td', null, burnTime(w.from)),
+        el('td', {class: 'num'}, pctText(w.burned)),
+        el('td', {class: 'num'}, w.usd ? '$' + fmtNum(w.usd, 0) : 'too little data')));
+    }
+  }
+
+  const notes = [];
+  if (!quota) notes.push('No quota data in this report (--no-quota or --anonymize): dollars only.');
+  else {
+    if (!Object.keys(quota.series).length) notes.push('No quota samples found: dollars only. ' + quota.notes.join('; '));
+    else notes.push('Gaps mean no quota sample was recorded. Estimates use only this machine’s transcripts, so usage elsewhere on the account makes them too low.');
+    if (rows.length !== all.length) notes.push('Dollars follow the project filter; quota percentages are account-wide.');
+  }
+  document.getElementById('burn-note').textContent = notes.join(' ');
 }
 
 function renderDaily(f) {

@@ -97,8 +97,32 @@ The HTML viewer also supports merge rules interactively (no rerun needed) — us
 | File | Contents |
 |---|---|
 | `data.json` | Full structured report — `summary`, `projects`, `sessions`, `session_days`, `daily`, `by_model`, `by_skill`, `by_plugin`, `by_tool`, `by_mcp_server`, `by_content_type`, `by_stop_reason`, `by_branch`, `by_hour`, `by_weekday`, plus the Runs view: `runs`, `by_trigger`, `runs_weekly`, `runs_weekly_total`, `runs_git`. |
+| `quota` in `data.json` | Quota burn: `series` (per window), `resets`, `promos`, `notes`. |
 | `daily.csv` / `projects.csv` / `sessions.csv` | Flat CSVs for spreadsheet drilling. |
 | `report.html` | Self-contained interactive viewer (data embedded). Open in any browser. Filters, charts, sortable tables, drilldown, localStorage-persisted state. |
+
+## Burn rate
+
+The Overview tab starts with how fast you are spending: API-equivalent dollars per hour from your transcripts, and
+quota percent per hour for the 5-hour, weekly and Fable weekly windows, in 1h / 3h / 1d slots with reset markers.
+
+Quota percentages are read (never written) from two places:
+
+| Source | Has |
+|---|---|
+| `~/.local/share/claude-rate-limits/history.jsonl` | 5h and weekly, written by a status line command of your own (rows of `ts, five_pct, five_reset, week_pct, week_reset`) |
+| Syrtis `quota-pace-history-v3.json` (macOS, schema 4) | 5h, weekly and Fable weekly |
+
+Each run appends new samples to `~/.local/share/cc-stats/quota-history.jsonl`, which is never rewritten, and every
+figure comes from that file. Samples exist only while Claude Code or Syrtis is running, so run `cc-stats` every few
+weeks to keep history that Syrtis may drop. Silences over 2 hours are left empty.
+
+- **Resets** are detected, not configured: the scheduled weekly one, an extra full reset, and a Fable reset (which
+  also removes Fable's share from the weekly total). A fall in percent is never counted as negative burn.
+- **Normal quota** multiplies percentages during the 2026-12-22 to 2027-01-03 double-limit promotion by 2, so
+  weeks can be compared.
+- **Full week / 5h window ≈** divides the dollars by the percent they used. It only sees this machine.
+- `--no-quota` reads and writes none of this; `--anonymize` does the same.
 
 ## What's measured
 
