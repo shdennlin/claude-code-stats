@@ -8,8 +8,8 @@ const data = {summary: {earliest:'2026-10-01', latest:'2026-10-02', tz_offset:'+
   sessions: [], session_days: [], projects: [], daily: []};
 const context = vm.createContext({console});
 vm.runInContext(script.replace('/*__CC_STATS_DATA__*/null', JSON.stringify(data)) +
-  '\nglobalThis.api={burnBuckets, burnChange, weekTotal, quotaValue, quotaWeeks};', context);
-const {burnBuckets, burnChange, weekTotal, quotaValue, quotaWeeks} = context.api;
+  '\nglobalThis.api={burnBuckets, burnChange, weekTotal, quotaValue, quotaWeeks, zoomView, panView};', context);
+const {burnBuckets, burnChange, weekTotal, quotaValue, quotaWeeks, zoomView, panView} = context.api;
 // results come from another realm: compare them as plain JSON
 const same = (a, b, m = 'same JSON') => assert.deepEqual(JSON.parse(JSON.stringify(a)), b, m);
 
@@ -72,5 +72,16 @@ same(quotaWeeks([row('2026-10-01', {1: 6, 2: 12, 3: 12})], q),
   [{from: local('01:10'), burned: 60, usd: 10}, {from: local('02:10'), burned: 120, usd: 20}]);
 assert.equal(quotaWeeks(rows, quota({week: [inc(local('01:10'), 10)]}))[0].usd, null);
 same(quotaWeeks(rows, null), []);
+
+// ---- zoom and pan: a view is {from, to}; null means everything ----
+const full = {from: 0, to: 1000};
+same(zoomView(null, full, 500, 0.5, 10), {from: 250, to: 750}, 'zooms about the pointer');
+same(zoomView(null, full, 0, 0.5, 10), {from: 0, to: 500}, 'the point under the pointer stays put');
+same(zoomView({from: 100, to: 120}, full, 110, 0.1, 10), {from: 105, to: 115}, 'never narrower than the minimum');
+assert.equal(zoomView({from: 100, to: 600}, full, 300, 10, 10), null, 'zoomed all the way out');
+same(panView({from: 100, to: 200}, full, 50), {from: 150, to: 250});
+same(panView({from: 100, to: 200}, full, -500), {from: 0, to: 100}, 'stops at the start');
+same(panView({from: 100, to: 200}, full, 5000), {from: 900, to: 1000}, 'stops at the end');
+assert.equal(panView(null, full, 50), null, 'nothing to pan when everything shows');
 
 console.log('Burn view: buckets, rate of change, week totals and window estimate behave.');

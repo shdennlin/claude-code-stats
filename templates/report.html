@@ -189,7 +189,11 @@
       <button data-norm="1" style="width:auto">Normal quota</button>
     </div>
     <div class="row" id="burn-cards" style="margin-bottom:10px"></div>
-    <div class="chart-wrap tall"><canvas id="ch-burn"></canvas></div>
+    <div class="muted" style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12px;margin-bottom:4px">
+      <span id="burn-range"></span>
+      <span>pinch or ⌘/Ctrl + scroll to zoom · drag or swipe sideways to move · double-click to show all</span>
+    </div>
+    <div class="chart-wrap tall"><canvas id="ch-burn" style="cursor:grab;touch-action:pan-y"></canvas></div>
     <div class="muted" id="burn-note" style="font-size:12px;margin-top:8px"></div>
     <table id="burn-weeks" style="margin-top:10px"></table>
   </section>
@@ -840,6 +844,7 @@ function init() {
       saveState(); renderBurn();
     });
   }
+  initBurnGestures();
   const hourMetricSelect = document.getElementById('hour-metric');
   if (hourMetricSelect) {
     hourMetricSelect.value = state.hourMetric;
@@ -1925,13 +1930,88 @@ function windowEstimate(hours, increments) {
   return {usd: 100 * usd / pctSeen, pctSeen};
 }
 
+// The visible slice of the burn chart, in epoch seconds; null shows everything.
+let burnView = null;
+let burnAxis = null;   // {first, end, size} of the buckets on screen, set by renderBurn
+
+function panView(view, full, delta) {
+  if (!view) return null;
+  const span = view.to - view.from;
+  const from = Math.min(Math.max(view.from + delta, full.from), full.to - span);
+  return {from, to: from + span};
+}
+
+// factor < 1 zooms in; `anchor` keeps its place on screen
+function zoomView(view, full, anchor, factor, minSpan) {
+  const v = view || full, span = v.to - v.from;
+  const next = Math.max(minSpan, span * factor);
+  if (next >= full.to - full.from) return null;
+  const from = anchor - (anchor - v.from) * next / span;
+  return panView({from, to: from + next}, full, 0);
+}
+
+// moves the chart's x axis to burnView without rebuilding it
+function applyBurnView() {
+  const chart = charts['ch-burn'];
+  if (!chart || !burnAxis) return;
+  const {first, end, size} = burnAxis, x = chart.options.scales.x;
+  const last = Math.max(0, Math.ceil((end - first) / size) - 1);
+  const index = t => Math.min(last, Math.max(0, Math.round((t - first) / size)));
+  if (burnView && (burnView.to <= first || burnView.from >= end)) burnView = null;
+  x.min = burnView ? index(burnView.from) : undefined;
+  x.max = burnView ? Math.max(index(burnView.from) + 1, index(burnView.to)) : undefined;
+  chart.update('none');
+  const from = burnView ? Math.max(first, burnView.from) : first;
+  const to = burnView ? Math.min(end, burnView.to) : end;
+  document.getElementById('burn-range').textContent = 'Showing ' + burnTime(from) + ' – ' + burnTime(to);
+}
+
+function initBurnGestures() {
+  const canvas = document.getElementById('ch-burn');
+  const full = () => ({from: burnAxis.first, to: burnAxis.end});
+  const secondsPerPixel = () => {
+    const v = burnView || full();
+    return (v.to - v.from) / charts['ch-burn'].chartArea.width;
+  };
+  const zoom = (offsetX, factor) => {
+    const v = burnView || full(), area = charts['ch-burn'].chartArea;
+    const at = v.from + (v.to - v.from) * Math.min(1, Math.max(0, (offsetX - area.left) / area.width));
+    burnView = zoomView(burnView, full(), at, factor, burnAxis.size * 6);
+    applyBurnView();
+  };
+  canvas.addEventListener('wheel', e => {
+    // a plain vertical scroll keeps scrolling the page
+    if (e.ctrlKey || e.metaKey) zoom(e.offsetX, Math.exp(e.deltaY * 0.01));
+    else if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+      burnView = panView(burnView, full(), e.deltaX * secondsPerPixel());
+      applyBurnView();
+    } else return;
+    e.preventDefault();
+  }, {passive: false});
+  let dragX = null;
+  canvas.addEventListener('pointerdown', e => { dragX = e.clientX; canvas.setPointerCapture(e.pointerId); });
+  canvas.addEventListener('pointermove', e => {
+    if (dragX === null || !burnView) return;
+    burnView = panView(burnView, full(), (dragX - e.clientX) * secondsPerPixel());
+    dragX = e.clientX;
+    applyBurnView();
+  });
+  for (const type of ['pointerup', 'pointercancel']) canvas.addEventListener(type, () => { dragX = null; });
+  canvas.addEventListener('dblclick', () => { burnView = null; applyBurnView(); });
+}
+
 const BURN_LINES = [
   {key: 'cost',  label: '$/h',       color: C_ACCENT,  axis: 'y'},
   {key: 'h5',    label: '5h %/h',    color: C_GOOD,    axis: 'y1'},
   {key: 'week',  label: 'Week %/h',  color: C_ACCENT2, axis: 'y1'},
   {key: 'fable', label: 'Fable %/h', color: '#ffb454', axis: 'y1'},
 ];
-const RESET_LABELS = {scheduled: 'weekly reset', extra: 'extra reset', fable: 'Fable reset'};
+// the scheduled weekly reset divides one week from the next, so it is solid and bright; the others are dashed
+const RESET_STYLES = {
+  scheduled: {label: 'weekly reset', color: '#ff6b6b', width: 2, dash: []},
+  extra:     {label: 'extra reset',  color: '#4dd0e1', width: 1.5, dash: [6, 4]},
+  fable:     {label: 'Fable reset',  color: '#ffb454', width: 1, dash: [2, 3]},
+};
 
 // epoch seconds -> "MM-DD HH:MM" in the scan TZ
 const burnTime = t => new Date((t + tzOffsetSec()) * 1000).toISOString().slice(5, 16).replace('T', ' ');
@@ -1952,23 +2032,25 @@ const burnMarks = {
     const size = o.size, first = o.starts[0], last = o.starts[o.starts.length - 1] + size;
     const px = t => x.getPixelForValue(Math.floor((t - first) / size));
     ctx.save();
+    ctx.beginPath(); ctx.rect(a.left, a.top, a.right - a.left, a.bottom - a.top); ctx.clip();
     for (const p of o.promos) {
       if (p.to <= first || p.from >= last) continue;
       const left = px(Math.max(p.from, first)), right = px(Math.min(p.to, last) - 1);
       ctx.fillStyle = 'rgba(255,180,84,0.08)';
       ctx.fillRect(left, a.top, Math.max(1, right - left), a.bottom - a.top);
       ctx.fillStyle = C_TEXT;
-      ctx.fillText(p.mult + 'x quota', left + 4, a.bottom - 6);
+      ctx.fillText(p.mult + 'x quota', Math.max(left, a.left) + 4, a.bottom - 6);
     }
     let row = 0;
     for (const r of o.resets) {
-      if (r.t < first || r.t >= last) continue;
-      const at = px(r.t);
-      ctx.strokeStyle = C_TEXT;
-      ctx.setLineDash([4, 4]);
+      const index = Math.floor((r.t - first) / size);
+      if (r.t < first || r.t >= last || index < x.min || index > x.max) continue;
+      const at = px(r.t), style = RESET_STYLES[r.kind] || RESET_STYLES.extra;
+      ctx.strokeStyle = ctx.fillStyle = style.color;
+      ctx.lineWidth = style.width;
+      ctx.setLineDash(style.dash);
       ctx.beginPath(); ctx.moveTo(at, a.top); ctx.lineTo(at, a.bottom); ctx.stroke();
-      ctx.fillStyle = C_TEXT;
-      const text = RESET_LABELS[r.kind] || r.kind;
+      const text = style.label + (r.kind === 'scheduled' ? ' ' + burnTime(r.t).slice(0, 5) : '');
       const fits = at + 3 + ctx.measureText(text).width <= a.right;
       ctx.textAlign = fits ? 'left' : 'right';
       ctx.fillText(text, fits ? at + 3 : at - 3, a.top + 10 + 12 * (row++ % 3));
@@ -2034,6 +2116,10 @@ function renderBurn() {
     },
     plugins: [burnMarks],
   });
+  const off = tzOffsetSec();
+  const day = d => Date.parse(d + 'T00:00:00Z') / 1000 - off;
+  burnAxis = {first: day(state.from), end: Math.min(day(state.to) + 86400, now), size: size * 3600};
+  applyBurnView();
 
   const cards = document.getElementById('burn-cards');
   clear(cards);
