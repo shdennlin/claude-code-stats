@@ -101,6 +101,11 @@ struct Args {
     #[arg(long)]
     anonymize: bool,
 
+    /// Only read the quota sources, update the quota archive and print one line. Reads no transcripts
+    /// and writes no report
+    #[arg(long, conflicts_with_all = ["no_quota", "anonymize"])]
+    quota_only: bool,
+
     /// Do not read or archive quota history (5h / weekly / Fable percentages). Implied by --anonymize.
     #[arg(long)]
     no_quota: bool,
@@ -2495,12 +2500,39 @@ fn heatmap(threads: &[(i64, i64)], tz: &FixedOffset) -> Vec<HeatCell> {
         .collect()
 }
 
+/// `--quota-only`: what a scheduled job runs often, so that no sample is lost between reports.
+fn quota_only() -> Result<()> {
+    let home = dirs_home().context("HOME is not set")?;
+    let q = quota::load(&home);
+    for note in &q.warnings {
+        eprintln!("warning: quota: {note}");
+    }
+    let now = Utc::now().timestamp();
+    let level = |window: &str| {
+        q.series
+            .get(window)
+            .and_then(|s| s.last())
+            .filter(|i| i.reset > now)
+            .map_or("-".to_string(), |i| format!("{:.0}%", i.level))
+    };
+    println!(
+        "quota: week {} · 5h {} · fable {}",
+        level("week"),
+        level("5h"),
+        level("fable")
+    );
+    Ok(())
+}
+
 fn run() -> Result<()> {
     let args = Args::parse();
     let parsed_tz = parse_tz(&args.tz).context("--tz parse")?;
     TZ.set(parsed_tz).expect("TZ init");
     let merges = parse_merges(&args.merge);
 
+    if args.quota_only {
+        return quota_only();
+    }
     let projects_dir = expand_tilde(&args.dir);
     if !projects_dir.is_dir() {
         anyhow::bail!("Projects dir not found: {}", projects_dir.display());
@@ -3189,12 +3221,14 @@ fn run() -> Result<()> {
         quota: (!args.no_quota && !args.anonymize)
             .then(dirs_home)
             .flatten()
-            .map(|home| quota::QuotaReport {
-                costs_complete: args.project.is_empty(),
-                ..quota::load(&home)
+            .map(|home| {
+                let mut q = quota::load(&home);
+                q.costs_complete = args.project.is_empty();
+                q.forecast = quota::forecast(&q, Utc::now().timestamp());
+                q
             }),
     };
-    for note in report.quota.iter().flat_map(|q| &q.notes) {
+    for note in report.quota.iter().flat_map(|q| &q.warnings) {
         eprintln!("warning: quota: {note}");
     }
     report.runs = run_builds.into_iter().map(|b| b.run).collect();

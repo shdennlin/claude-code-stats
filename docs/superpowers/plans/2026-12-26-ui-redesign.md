@@ -407,11 +407,11 @@ by_branch[].project、runs[].dur_source、runs_git.prs_by_subject_only、quota.f
 
 **Produces:** `quota::forecast(report, now) -> Option<Forecast{level, reset, eta, low, high, method}>` → `quota.forecast`。唯一的預測實作，網頁只顯示。只在網頁呈現，不送系統通知。CLI `--quota-only`：只讀額度來源、更新存檔、印一行，不掃 transcripts、不寫報表。
 
-- [ ] `weeks`：過去最多 6 個完整週「同一時點之後的增量」（`norm` 除以目前倍率），中位數為預測、25／75 百分位為區間；完整週 < 2 退回 `pace`。
-- [ ] 回測：過去每週第 1–6 天整點比兩法。可評估的週少於 4 個、或沒有任何一週到 100% 時，預設 `pace` 並在基準檔寫「未回測」；否則取中位誤差較小者。
-- [ ] 視窗推估納入相鄰非 gapped 樣本之間所有小時的花費（畫面端在 Task 17）。
-- [ ] 存檔去重鍵納入 `pct`；notes 裡的路徑改成相對家目錄；來源檔不存在不印 stderr 警告；Syrtis 多帳號只取樣本最多的一個；Fable 樣本有缺口時的週部分下降畫中性標記。各一個測試。
-- [ ] 量測 `--quota-only` ≤ 2 秒。Commit。
+- [x] `weeks`：過去最多 6 個完整週「同一時點之後的增量」（`norm` 除以目前倍率），中位數為預測、25／75 百分位為區間；完整週 < 2 退回 `pace`。
+- [x] 回測：過去每週第 1–6 天整點比兩法。可評估的週少於 4 個、或沒有任何一週到 100% 時，預設 `pace` 並在基準檔寫「未回測」；否則取中位誤差較小者。
+- [x] 視窗推估納入相鄰非 gapped 樣本之間所有小時的花費（畫面端在 Task 17）。
+- [x] 存檔去重鍵納入 `pct`；notes 裡的路徑改成相對家目錄；來源檔不存在不印 stderr 警告；Syrtis 多帳號只取樣本最多的一個；Fable 樣本有缺口時的週部分下降畫中性標記。各一個測試。
+- [x] 量測 `--quota-only` ≤ 2 秒。Commit。
 
 ### Task 15: 定時產生
 
@@ -542,5 +542,7 @@ CC.select.burn.* / CC.select.runs.*   // 現有函式搬入；weekEta 移除
 - D7（Task 6）：既有測試 `test_advisor_iteration_is_counted_once_across_duplicate_records` 的事件數期望 6 → 3，因為本 Task 要求複製事件只算一次；花費斷言不變。
 - D8（Task 8）：主 agent 扣掉的是「等子 agent 的區間 ∩ 同 session 子 agent 實際有工作的區間」，子 agent 紀錄缺漏時不會讓時間消失。既有測試與 fixture 原本沒表達「等待」，已補上呼叫列，期望值不變。
 - D9（Task 8）：`agent_activity.intervals` 只在單一執行緒內合併、跨執行緒不合併，長度加總才等於 agent 時數。
+- D10（Task 14）：`forecast` 多一個 `at_reset`；`low`／`high` 是到重置時讀數的 25／75 百分位。
+- D11（Task 14）：既有測試 `test_missing_sources_still_builds` 原本要求印 stderr 警告，依本 Task「來源檔不存在不印警告」改為不印，報表內的 notes 保留。
 - D3（Task 1）：`--merge` 只有 `PATTERN=LABEL` 明寫的 label 保留；裸 pattern 是真實路徑的一部分，照樣換代號。
 - D2（Task 1）：不在內建清單的非 MCP 工具名換成 `tool-NN`；清單採白名單，新的內建工具會暫時顯示代號。

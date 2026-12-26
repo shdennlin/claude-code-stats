@@ -127,6 +127,8 @@ weeks to keep history that Syrtis may drop. Silences over 2 hours are left empty
 - **Normal quota** multiplies percentages during the 2026-12-22 to 2027-01-03 double-limit promotion by 2, so
   weeks can be compared.
 - **Full week / 5h window ≈** divides the dollars by the percent they used. It only sees this machine.
+- `--quota-only` reads the sources, updates the archive and prints one line, without scanning transcripts.
+- `quota.forecast` says how the running week is likely to end (`level`, `at_reset`, `low`, `high`, `eta`, `method`). `pace` extends the last 24 hours; `weeks` adds what past full weeks added after the same point, and is used only if a backtest (`scripts/backtest_forecast.py`) shows it is closer.
 - `--no-quota` reads and writes none of this; `--anonymize` does the same.
 
 ## What's measured

@@ -246,6 +246,7 @@ const RESET_STYLES = {
   scheduled: {label: 'weekly reset', color: '#ff6b6b', width: 2, dash: []},
   extra:     {label: 'extra reset',  color: '#4dd0e1', width: 1.5, dash: [6, 4]},
   fable:     {label: 'Fable reset',  color: '#ffb454', width: 1, dash: [2, 3]},
+  unknown: {label: 'week dropped', color: '#8b93a7', width: 1, dash: [1, 4]},
 };
 
 // epoch seconds -> "MM-DD HH:MM" in the scan TZ

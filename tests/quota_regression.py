@@ -45,11 +45,27 @@ class QuotaRegression(unittest.TestCase):
         self.assertTrue(self.run_report()[0]['quota']['costs_complete'])
         self.assertFalse(self.run_report('--project', 'p')[0]['quota']['costs_complete'])
 
-    def test_missing_sources_still_builds(self):
+    def test_missing_sources_still_builds_without_warnings(self):
         data, stderr = self.run_report()
         self.assertEqual(data['quota']['series'], {})
         self.assertTrue(data['quota']['notes'])
-        self.assertIn('warning: quota:', stderr)
+        self.assertNotIn('warning: quota:', stderr)
+        self.assertNotIn(str(self.home), ' '.join(data['quota']['notes']))
+
+    def test_the_forecast_is_part_of_the_report(self):
+        self.write_live()
+        forecast = self.run_report()[0]['quota']['forecast']
+        self.assertEqual((forecast['level'], forecast['method']), (15, 'pace'))
+
+    def test_quota_only_archives_and_writes_no_report(self):
+        self.write_live()
+        r = subprocess.run([str(BIN), '--quota-only', '--dir', str(self.home / 'nowhere'),
+                            '--out', str(self.home / 'out')], capture_output=True, text=True,
+                           env={**os.environ, 'HOME': str(self.home)})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout, 'quota: week 15% · 5h 2% · fable -\n')
+        self.assertEqual(len((self.home / ARCHIVE).read_text().splitlines()), 6)
+        self.assertFalse((self.home / 'out').exists())
 
     def test_no_quota_and_anonymize_touch_nothing(self):
         self.write_live()
