@@ -374,8 +374,8 @@ by_branch[].project、runs[].dur_source、runs_git.prs_by_subject_only、quota.f
 
 **Files:** Modify `src/main.rs`（`Summary`, `ProjectStat`, `SessionStat`, `SessionDay`, `daily`, `write_csv`）
 
-- [ ] `messages` 不動（transcript 事件數）；新增 `replies`。CSV 在最後加欄。
-- [ ] 測試：一則回覆 2 行串流 → `messages` 2、`replies` 1；跨檔複製只算 1；各日加總等於總數。畫面改標「Events」，主顯示「Replies」（Task 20、23、25）。Commit。
+- [x] `messages` 不動（transcript 事件數）；新增 `replies`。CSV 在最後加欄。
+- [x] 測試：一則回覆 2 行串流 → `messages` 2、`replies` 1；跨檔複製只算 1；各日加總等於總數。畫面改標「Events」，主顯示「Replies」（Task 20、23、25）。Commit。
 
 ### Task 11: 分支用「專案＋分支」，skill 花費按天
 

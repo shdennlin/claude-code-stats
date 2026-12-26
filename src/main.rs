@@ -598,6 +598,7 @@ struct Event {
     sidechain: bool,         // subagent traffic: never part of a main-session run
     uuid: Option<String>,
     copied: bool, // history copied from another transcript (resume / fork): counted there, not here
+    reply: bool, // the one line that stands for a model response (same line that carries its usage)
     /// A `turn_duration` record, with the length the harness measured when it is usable (ms).
     turn: Option<Option<i64>>,
     calls: Vec<(String, Waiting)>, // tool_use ids after which the agent is waiting on someone else
@@ -651,6 +652,7 @@ struct ProjectStat {
     total_sec: u64,
     sessions: u64,
     messages: u64,
+    replies: u64, // model responses (`messages` counts transcript lines)
     tokens: Tokens,
     cost_usd: f64,
     first: Option<String>,
@@ -687,6 +689,7 @@ struct SessionStat {
     active_sec: u64,
     total_sec: u64,
     messages: u64,
+    replies: u64, // model responses (`messages` counts transcript lines)
     tokens: Tokens,
     cost_usd: f64,
     models: Vec<String>,
@@ -900,6 +903,8 @@ fn deduplicate_usage(sessions: &mut [(PathBuf, SessionMeta, Vec<Event>)]) {
         e.tokens = tokens;
         e.cost_usd = usage_cost_usd(&usage, e.model.as_deref().unwrap_or(""), &tokens);
         e.advisor = advisor_uses(&usage);
+        // "<synthetic>" lines are written by the harness (errors and notices), not by a model
+        e.reply = e.model.as_deref() != Some("<synthetic>");
     }
     // Charge the advisor calls once, on top of the host call: totals (session, day, hour, branch, ...)
     // include them, while `host_*` keeps the host-only usage for the per-model views.
@@ -988,6 +993,7 @@ fn build_session_days(
         let seen = spans.entry(key).or_insert((e.dt_utc, e.dt_utc));
         *seen = (seen.0.min(e.dt_utc), seen.1.max(e.dt_utc));
         day.messages += 1;
+        day.replies += u64::from(e.reply);
         day.tokens.add(&e.tokens);
         day.cost_usd += e.cost_usd;
         for (model, messages, tokens, cost) in e.model_usage() {
@@ -1092,6 +1098,7 @@ struct DailyStat {
     active_sec_union: u64, // wall-clock union (overlapping sessions deduped)
     sessions: u64,
     messages: u64,
+    replies: u64, // model responses (`messages` counts transcript lines)
     tokens: Tokens,
     cost_usd: f64,
     by_project: BTreeMap<String, u64>, // project -> active_sec (sum)
@@ -1144,6 +1151,7 @@ struct Summary {
     projects: u64,
     sessions: u64,
     messages: u64,
+    replies: u64, // model responses (`messages` counts transcript lines)
     active_sec: u64,
     active_sec_union: u64,
     total_sec: u64,
@@ -1426,6 +1434,7 @@ fn parse_event(v: &Value) -> Option<Event> {
         sidechain,
         uuid: v.get("uuid").and_then(Value::as_str).map(String::from),
         copied: false,
+        reply: false,
         turn,
         calls,
         results,
@@ -2495,6 +2504,7 @@ fn run() -> Result<()> {
     let mut grand_active = 0u64;
     let mut grand_total = 0u64;
     let mut grand_msgs = 0u64;
+    let mut grand_replies = 0u64;
     let mut grand_tokens = Tokens::default();
     let mut grand_cost = 0.0;
     let mut unpriced_models: BTreeMap<String, u64> = BTreeMap::new();
@@ -2642,6 +2652,7 @@ fn run() -> Result<()> {
         let mut sess_cost = 0.0;
         let mut sess_models: BTreeMap<String, ()> = BTreeMap::new();
         let mut sess_msgs = 0u64;
+        let mut sess_replies = 0u64;
         let mut sess_by_hour = [0u64; 24];
         let mut sess_by_hour_output = [0u64; 24];
         let mut sess_by_hour_cost = [0f64; 24];
@@ -2703,6 +2714,7 @@ fn run() -> Result<()> {
         // per-event aggregates (messages, tokens, attribution)
         for e in &events {
             sess_msgs += 1;
+            sess_replies += u64::from(e.reply);
             for (m, _, t, _) in e.model_usage() {
                 let m = m.unwrap_or_default();
                 if t.total() > 0 && pricing(&m, 0).is_none() {
@@ -2801,6 +2813,7 @@ fn run() -> Result<()> {
                 ..Default::default()
             });
             day.messages += 1;
+            day.replies += u64::from(e.reply);
             day.tokens.add(&e.tokens);
             day.cost_usd += c;
         }
@@ -2839,6 +2852,7 @@ fn run() -> Result<()> {
             active_sec: active,
             total_sec: total,
             messages: sess_msgs,
+            replies: sess_replies,
             tokens: sess_tokens,
             cost_usd: sess_cost,
             models: sess_models.into_keys().collect(),
@@ -2877,6 +2891,7 @@ fn run() -> Result<()> {
         p.total_sec += total;
         p.sessions += 1;
         p.messages += sess_msgs;
+        p.replies += sess_replies;
         p.tokens.add(&sess_tokens);
         p.cost_usd += sess_cost;
         for i in 0..24 {
@@ -2939,6 +2954,7 @@ fn run() -> Result<()> {
         grand_active += active;
         grand_total += total;
         grand_msgs += sess_msgs;
+        grand_replies += sess_replies;
         grand_tokens.add(&sess_tokens);
         grand_cost += sess_cost;
         if earliest.is_none() || start < earliest.unwrap() {
@@ -3002,6 +3018,7 @@ fn run() -> Result<()> {
         projects: projects.len() as u64,
         sessions: sessions.len() as u64,
         messages: grand_msgs,
+        replies: grand_replies,
         active_sec: grand_active,
         active_sec_union: grand_union,
         total_sec: grand_total,
@@ -3175,17 +3192,21 @@ fn run() -> Result<()> {
 
 fn write_csv(out: &Path, r: &Report) -> Result<()> {
     let mut f = BufWriter::new(File::create(out.join("daily.csv"))?);
-    writeln!(f, "date,active_sec,messages,sessions,cost_usd,tokens_total")?;
+    writeln!(
+        f,
+        "date,active_sec,messages,sessions,cost_usd,tokens_total,replies"
+    )?;
     for d in &r.daily {
         writeln!(
             f,
-            "{},{},{},{},{:.4},{}",
+            "{},{},{},{},{:.4},{},{}",
             d.date,
             d.active_sec,
             d.messages,
             d.sessions,
             d.cost_usd,
-            d.tokens.total()
+            d.tokens.total(),
+            d.replies
         )?;
     }
 
@@ -3194,19 +3215,20 @@ fn write_csv(out: &Path, r: &Report) -> Result<()> {
     let mut f = BufWriter::new(File::create(out.join("projects.csv"))?);
     writeln!(
         f,
-        "project,active_sec,total_sec,sessions,messages,cost_usd,tokens_total"
+        "project,active_sec,total_sec,sessions,messages,cost_usd,tokens_total,replies"
     )?;
     for p in &r.projects {
         writeln!(
             f,
-            "{:?},{},{},{},{},{:.4},{}",
+            "{:?},{},{},{},{},{:.4},{},{}",
             p.name,
             p.active_sec,
             p.total_sec,
             p.sessions,
             p.messages,
             p.cost_usd,
-            p.tokens.total()
+            p.tokens.total(),
+            p.replies
         )?;
     }
 
@@ -3215,12 +3237,12 @@ fn write_csv(out: &Path, r: &Report) -> Result<()> {
     let mut f = BufWriter::new(File::create(out.join("sessions.csv"))?);
     writeln!(
         f,
-        "project,session_id,start,end,active_sec,total_sec,messages,cost_usd,tokens_total"
+        "project,session_id,start,end,active_sec,total_sec,messages,cost_usd,tokens_total,replies"
     )?;
     for s in &r.sessions {
         writeln!(
             f,
-            "{:?},{},{},{},{},{},{},{:.4},{}",
+            "{:?},{},{},{},{},{},{},{:.4},{},{}",
             s.project,
             s.session_id,
             s.start,
@@ -3229,7 +3251,8 @@ fn write_csv(out: &Path, r: &Report) -> Result<()> {
             s.total_sec,
             s.messages,
             s.cost_usd,
-            s.tokens.total()
+            s.tokens.total(),
+            s.replies
         )?;
     }
     f.flush()?;
@@ -3497,6 +3520,7 @@ mod run_tests {
             sidechain: false,
             uuid: None,
             copied: false,
+            reply: false,
             turn: None,
             calls: vec![],
             results: vec![],

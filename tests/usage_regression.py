@@ -262,5 +262,19 @@ class CopiedHistory(unittest.TestCase):
                              [w[key] for w in before['runs_weekly_total']], key)
 
 
+class Replies(unittest.TestCase):
+    """`messages` counts transcript lines; `replies` counts model responses."""
+
+    run_report = UsageRegression.run_report
+
+    def test_a_streamed_reply_is_one_reply_however_many_lines_or_copies(self):
+        rows = [assistant('r1', '2026-10-02T01:00:00Z'), assistant('r1', '2026-10-02T01:00:01Z')]
+        other = [assistant('r2', '2026-10-03T01:00:00Z', request='req2')]
+        r = self.run_report({'p/a.jsonl': rows, 'p/b.jsonl': rows + other})
+        self.assertEqual((r['summary']['messages'], r['summary']['replies']), (3, 2))
+        for key in ('daily', 'sessions', 'session_days', 'projects'):
+            self.assertEqual(sum(x['replies'] for x in r[key]), 2, key)
+
+
 if __name__ == '__main__':
     unittest.main()
