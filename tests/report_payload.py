@@ -5,7 +5,8 @@ import json
 import re
 
 INTERNED = {'session_days': ('project', 'session_id', 'title', 'file'), 'runs': ('project', 'trigger'),
-            'activity': ('project', 'date'), 'landed_daily': ('project', 'date')}
+            'activity': ('project', 'date'), 'agent_activity': ('project', 'date', 'kind'),
+            'landed_daily': ('project', 'date')}
 
 
 def decode(html):

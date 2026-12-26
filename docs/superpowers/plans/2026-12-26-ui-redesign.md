@@ -357,9 +357,9 @@ by_branch[].project、runs[].dur_source、runs_git.prs_by_subject_only、quota.f
 
 **Produces:** `fn parent_wait_intervals(events) -> Vec<(i64,i64)>`（`Agent`／`Task`／`Workflow` 的 `tool_use` 到同 id `tool_result`）；`agent_activity`。
 
-- [ ] 測試：前景 agent 期間主 agent 不重複計；背景 agent（`async_launched`，結果立刻回來）期間兩者相加；兩個 sub-agent 同時；workflow 目錄；沒有 `tool_result` 時只扣到 run 結束。現有「等待中的主 agent 算一次」測試保留意義。
-- [ ] 主 agent 區間來自 Task 7。
-- [ ] 量測：agent 總時數、平均／尖峰平行度、sub-agent 佔比。Commit。
+- [x] 測試：前景 agent 期間主 agent 不重複計；背景 agent（`async_launched`，結果立刻回來）期間兩者相加；兩個 sub-agent 同時；workflow 目錄；沒有 `tool_result` 時只扣到 run 結束。現有「等待中的主 agent 算一次」測試保留意義。
+- [x] 主 agent 區間來自 Task 7。
+- [x] 量測：agent 總時數、平均／尖峰平行度、sub-agent 佔比。Commit。
 
 ### Task 9: PR／merge 歸屬看分支 commit 作者
 
@@ -540,5 +540,7 @@ CC.select.burn.* / CC.select.runs.*   // 現有函式搬入；weekEta 移除
 - D5（Task 5）：一個 repo 對到多個專案時，落地記到工作目錄最短的那個專案，避免重複計。
 - D6（Task 6）：原始檔只從內容判斷（sub-agent 目錄對得上 `sessionId` → 被完全包含的檔案 → 獨有事件起點最早 → 路徑），不用建檔時間。
 - D7（Task 6）：既有測試 `test_advisor_iteration_is_counted_once_across_duplicate_records` 的事件數期望 6 → 3，因為本 Task 要求複製事件只算一次；花費斷言不變。
+- D8（Task 8）：主 agent 扣掉的是「等子 agent 的區間 ∩ 同 session 子 agent 實際有工作的區間」，子 agent 紀錄缺漏時不會讓時間消失。既有測試與 fixture 原本沒表達「等待」，已補上呼叫列，期望值不變。
+- D9（Task 8）：`agent_activity.intervals` 只在單一執行緒內合併、跨執行緒不合併，長度加總才等於 agent 時數。
 - D3（Task 1）：`--merge` 只有 `PATTERN=LABEL` 明寫的 label 保留；裸 pattern 是真實路徑的一部分，照樣換代號。
 - D2（Task 1）：不在內建清單的非 MCP 工具名換成 `tool-NN`；清單採白名單，新的內建工具會暫時顯示代號。

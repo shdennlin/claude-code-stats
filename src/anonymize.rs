@@ -332,6 +332,9 @@ pub(crate) fn anonymize(r: &mut Report, keep_projects: BTreeSet<String>) {
     for a in &mut r.activity {
         a.project = n.project(&a.project);
     }
+    for a in &mut r.agent_activity {
+        a.project = n.project(&a.project);
+    }
     for day in &mut r.landed_daily {
         day.project = n.project(&day.project);
     }

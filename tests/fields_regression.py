@@ -77,6 +77,14 @@ class Fields(unittest.TestCase):
         self.assertAlmostEqual(sum(p['cost_usd'] for p in plugin),
                                sum(d['cost_usd'] for d in days if d['date'] == '2026-10-05'))
 
+    def test_agent_time_is_listed_per_day_project_and_kind(self):
+        d = self.report('--all', '--no-git')
+        rows = [a for a in d['agent_activity'] if a['date'] == '2026-11-04']
+        self.assertEqual([(a['kind'], a['intervals']) for a in rows], [('main', [[1200, 1205]])])
+        minutes = sum(z - a for row in d['agent_activity'] for a, z in row['intervals'])
+        self.assertAlmostEqual(minutes / 60, sum(w['hours_all'] for w in d['runs_weekly_total']),
+                               delta=0.1)
+
     def test_landings_carry_the_day_they_landed(self):
         d = self.report()
         landed = {x['date']: x for x in d['landed_daily']}

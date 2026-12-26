@@ -2,7 +2,8 @@
 var CC = globalThis.CC || (globalThis.CC = {});
 CC.payload = {
   INTERNED: { session_days: ['project', 'session_id', 'title', 'file'], runs: ['project', 'trigger'],
-    activity: ['project', 'date'], landed_daily: ['project', 'date'] },
+    activity: ['project', 'date'], agent_activity: ['project', 'date', 'kind'],
+    landed_daily: ['project', 'date'] },
   supported: () => typeof DecompressionStream === 'function',
   async inflate(b64) {
     const text = atob(b64);

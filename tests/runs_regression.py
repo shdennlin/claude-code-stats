@@ -71,7 +71,22 @@ SESSION_A = P1 + [
 SESSION_A_RESUMED = P1[:3] + [prompt('2026-11-05T09:00:00Z', 'p6'), assistant('2026-11-05T09:00:40Z')]
 SUBAGENT = [prompt('2026-11-02T11:00:00Z', 'sub1'), assistant('2026-11-02T11:30:00Z')]
 # session C fans out: the main agent works 08:00-08:10 while two subagents overlap each other (08:01-08:09, 08:02-08:08)
-SESSION_C = [command('2026-11-16T08:00:00Z', 'c1', 'fan-out', '/fixture/c'), assistant('2026-11-16T08:10:00Z', cwd='/fixture/c')]
+
+
+def calls_agents(ts, *ids):
+    row = assistant(ts, cwd='/fixture/c')
+    row['message']['content'] = [{'type': 'tool_use', 'id': i, 'name': 'Agent', 'input': {}} for i in ids]
+    return row
+
+
+def agents_done(ts, *ids):
+    content = [{'type': 'tool_result', 'tool_use_id': i, 'content': 'ok'} for i in ids]
+    return _base('user', ts, '/fixture/c', uuid=_id(), message={'role': 'user', 'content': content})
+
+
+SESSION_C = [command('2026-11-16T08:00:00Z', 'c1', 'fan-out', '/fixture/c'),
+             calls_agents('2026-11-16T08:01:00Z', 'ag-a', 'ag-b'), agents_done('2026-11-16T08:09:00Z', 'ag-a', 'ag-b'),
+             assistant('2026-11-16T08:10:00Z', cwd='/fixture/c')]
 
 
 def sidechain(ts, kind, cwd='/fixture/c'):

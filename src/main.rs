@@ -723,6 +723,15 @@ struct Activity {
     intervals: Vec<(i64, i64)>,
 }
 
+/// When agents worked on one project on one day, per thread: [start, end] minutes of that day.
+#[derive(Debug, Serialize)]
+struct AgentActivity {
+    date: String,
+    project: String,
+    kind: &'static str, // "main" or "sub"
+    intervals: Vec<(i64, i64)>,
+}
+
 #[derive(Debug, Serialize)]
 struct LandedDay {
     date: String,
@@ -1185,6 +1194,7 @@ struct Report {
     runs_heat: Vec<HeatCell>, // weekday x local hour: when agents work, and how many at once
     runs_git: git_outcomes::GitSummary, // which repos and authors the merge/commit counts cover
     activity: Vec<Activity>,
+    agent_activity: Vec<AgentActivity>,
     landed_daily: Vec<LandedDay>, // empty with --no-git
     #[serde(skip_serializing_if = "Option::is_none")]
     quota: Option<quota::QuotaReport>, // account-wide: ignores --project / --from / --to
@@ -1530,35 +1540,22 @@ fn activity(
     tz: &FixedOffset,
     window: (Option<NaiveDate>, Option<NaiveDate>),
 ) -> Vec<Activity> {
-    const DAY: i64 = 86_400;
-    let offset = tz.local_minus_utc() as i64;
     let mut days: BTreeMap<(i64, &str), Vec<(i64, i64)>> = BTreeMap::new();
     for ((project, _), intervals) in by_start_day {
-        for (start, end) in intervals {
-            let (mut at, end) = (start.timestamp() + offset, end.timestamp() + offset);
-            while at < end {
-                let day = at.div_euclid(DAY);
-                let stop = end.min((day + 1) * DAY);
-                days.entry((day, project))
-                    .or_default()
-                    .push((at - day * DAY, stop - day * DAY));
-                at = stop;
-            }
+        let segs: Vec<(i64, i64)> = intervals
+            .iter()
+            .map(|(a, b)| (a.timestamp(), b.timestamp()))
+            .collect();
+        for (day, piece) in split_by_local_day(&segs, tz) {
+            days.entry((day, project)).or_default().push(piece);
         }
     }
     days.into_iter()
         .filter_map(|((day, project), seconds)| {
-            let date = DateTime::from_timestamp(day * DAY, 0)?.date_naive();
-            if window.0.is_some_and(|f| date < f) || window.1.is_some_and(|t| date > t) {
-                return None;
-            }
-            let intervals: Vec<(i64, i64)> = merge_intervals(seconds)
-                .into_iter()
-                .map(|(a, b)| ((a + 30) / 60, (b + 30) / 60))
-                .filter(|(a, b)| b > a)
-                .collect();
+            let date = local_day(day, window)?;
+            let intervals: Vec<(i64, i64)> = to_minutes(merge_intervals(seconds)).collect();
             (!intervals.is_empty()).then(|| Activity {
-                date: date.to_string(),
+                date,
                 project: project.to_string(),
                 intervals,
             })
@@ -1669,7 +1666,9 @@ struct RunBuild {
     run: Run,
     segs: Vec<(i64, i64)>, // active segments in unix seconds, for concurrency
     copied: bool,          // the prompt is a copy of one in another transcript
-    session: String,       // "<project folder>/<session id>": ties subagent work to its parent run
+    /// From each `Agent` / `Task` / `Workflow` call to its result (`i64::MAX` if it never came).
+    child_waits: Vec<(i64, i64)>,
+    session: String, // "<project folder>/<session id>": ties subagent work to its parent run
 }
 
 /// Active time of one subagent transcript, tied to the main session that spawned it.
@@ -1727,7 +1726,9 @@ struct RunAcc {
     /// (ticks before the record, its time, its length) for each `turn_duration` in the run
     turns: Vec<(usize, i64, Option<i64>)>,
     asked: HashMap<String, i64>, // open questions to the user: tool_use id -> when
-    waits: Vec<(i64, i64)>,      // answered ones
+    spawned: HashMap<String, i64>, // open subagent / workflow calls: tool_use id -> when
+    child_waits: Vec<(i64, i64)>,
+    waits: Vec<(i64, i64)>, // answered ones
     uuid: Option<String>,
     command: Option<String>,
     ticks: Vec<Tick>,
@@ -1808,7 +1809,11 @@ fn build_runs(events: &[Event], gap_sec: i64, exclude: &[String]) -> Vec<RunBuil
             }
         }
         let start = a.ticks[0].t;
+        let mut child_waits = a.child_waits;
+        child_waits.extend(a.spawned.values().map(|&since| (since, i64::MAX)));
+        child_waits.sort_unstable();
         out.push(RunBuild {
+            child_waits,
             run: Run {
                 date: String::new(),
                 start,
@@ -1848,12 +1853,18 @@ fn build_runs(events: &[Event], gap_sec: i64, exclude: &[String]) -> Vec<RunBuil
         let Some(a) = cur.as_mut() else { continue };
         a.ticks.push(Tick::of(e));
         let at = e.dt_utc.timestamp();
-        for (id, _) in e.calls.iter().filter(|(_, who)| *who == Waiting::User) {
-            a.asked.insert(id.clone(), at);
+        for (id, who) in &e.calls {
+            match who {
+                Waiting::User => a.asked.insert(id.clone(), at),
+                Waiting::Child => a.spawned.insert(id.clone(), at),
+            };
         }
         for id in &e.results {
             if let Some(since) = a.asked.remove(id) {
                 a.waits.push((since, at));
+            }
+            if let Some(since) = a.spawned.remove(id) {
+                a.child_waits.push((since, at));
             }
         }
         a.ended_by_interrupt = e.interrupted;
@@ -2157,38 +2168,66 @@ struct WeekSegs {
 
 /// Per week: agent hours, wall-clock hours with any agent working, and how many ran at once, for the
 /// main sessions alone and again counting subagents. A segment belongs to the week it starts in.
+/// For each run, when its main agent was really working: the run's own time, less the stretches in
+/// which it was waiting for a subagent call *and* that session's subagents were working. A
+/// background call returns at once, so both count; a wait nothing else covers stays with the main
+/// agent, so no time is lost when a subagent transcript is silent or missing.
+fn main_working(builds: &[RunBuild], subs: &[SubWork]) -> Vec<Vec<(i64, i64)>> {
+    let mut busy: BTreeMap<&str, Vec<(i64, i64)>> = BTreeMap::new();
+    for s in subs {
+        busy.entry(s.session.as_str())
+            .or_default()
+            .extend(s.segs.iter().copied());
+    }
+    let busy: BTreeMap<&str, Vec<(i64, i64)>> = busy
+        .into_iter()
+        .map(|(k, v)| (k, merge_intervals(v)))
+        .collect();
+    builds
+        .iter()
+        .map(|b| {
+            let segs = b.segs.iter().copied().filter(|(a, z)| z > a);
+            let Some(busy) = busy.get(b.session.as_str()) else {
+                return segs.collect();
+            };
+            // waiting while a subagent worked = each wait minus the part of it no subagent covers
+            let covered: Vec<(i64, i64)> = merge_intervals(b.child_waits.clone())
+                .into_iter()
+                .flat_map(|wait| subtract_intervals(wait, &subtract_intervals(wait, busy)))
+                .collect();
+            segs.flat_map(|seg| subtract_intervals(seg, &covered))
+                .collect()
+        })
+        .collect()
+}
+
+fn w_of<'a>(
+    weeks: &'a mut BTreeMap<String, WeekSegs>,
+    at: i64,
+    tz: &FixedOffset,
+) -> &'a mut WeekSegs {
+    weeks.entry(week_of_epoch(at, tz)).or_default()
+}
+
 fn weekly_totals(
     builds: &[RunBuild],
     subs: &[SubWork],
     tz: &FixedOffset,
     outcomes: &git_outcomes::Outcomes,
 ) -> Vec<WeeklyTotal> {
-    let mut cut: BTreeMap<&str, Vec<(i64, i64)>> = BTreeMap::new();
-    for s in subs {
-        cut.entry(s.session.as_str())
-            .or_default()
-            .extend(s.segs.iter().copied());
-    }
-    let cut: BTreeMap<&str, Vec<(i64, i64)>> = cut
-        .into_iter()
-        .map(|(k, v)| (k, merge_intervals(v)))
-        .collect();
     let mut weeks: BTreeMap<String, WeekSegs> = BTreeMap::new();
-    for b in builds {
+    for (b, working_segs) in builds.iter().zip(main_working(builds, subs)) {
         weeks.entry(week_start(&b.run.date)).or_default().runs += 1;
-        let parent_cut = cut.get(b.session.as_str());
         let tracked = outcomes.tracked.contains(&b.run.project);
         for &(a, z) in b.segs.iter().filter(|(a, z)| z > a) {
-            let w = weeks.entry(week_of_epoch(a, tz)).or_default();
-            w.main.push((a, z));
-            let working = match parent_cut {
-                Some(c) => subtract_intervals((a, z), c),
-                None => vec![(a, z)],
-            };
+            w_of(&mut weeks, a, tz).main.push((a, z));
+        }
+        for &(a, z) in &working_segs {
+            let w = w_of(&mut weeks, a, tz);
             if tracked {
-                w.tracked.extend(working.iter().copied());
+                w.tracked.push((a, z));
             }
-            w.all.extend(working);
+            w.all.push((a, z));
         }
     }
     for s in subs {
@@ -2258,32 +2297,87 @@ fn weekly_totals(
 /// Every interval in which an agent was working, subagents included. A main session that is only waiting
 /// on its own subagents is dropped while they work, the same rule `weekly_totals` applies.
 fn working_threads(builds: &[RunBuild], subs: &[SubWork]) -> Vec<(i64, i64)> {
-    let mut cut: BTreeMap<&str, Vec<(i64, i64)>> = BTreeMap::new();
-    for s in subs {
-        cut.entry(s.session.as_str())
-            .or_default()
-            .extend(s.segs.iter().copied());
-    }
-    let cut: BTreeMap<&str, Vec<(i64, i64)>> = cut
-        .into_iter()
-        .map(|(k, v)| (k, merge_intervals(v)))
-        .collect();
-    let mut out = Vec::new();
-    for b in builds {
-        let parent_cut = cut.get(b.session.as_str());
-        for &(a, z) in b.segs.iter().filter(|(a, z)| z > a) {
-            match parent_cut {
-                Some(c) => out.extend(subtract_intervals((a, z), c)),
-                None => out.push((a, z)),
-            }
-        }
-    }
+    let mut out: Vec<(i64, i64)> = main_working(builds, subs).concat();
     out.extend(
         subs.iter()
             .flat_map(|s| s.segs.iter().copied())
             .filter(|(a, z)| z > a),
     );
     out
+}
+
+/// One list per (day, project, main or sub) of when that kind of agent worked. Intervals of one
+/// thread are merged; different threads are kept apart, so their lengths add up to agent time.
+fn agent_activity(
+    builds: &[RunBuild],
+    subs: &[SubWork],
+    tz: &FixedOffset,
+    window: (Option<NaiveDate>, Option<NaiveDate>),
+) -> Vec<AgentActivity> {
+    let mains = builds
+        .iter()
+        .zip(main_working(builds, subs))
+        .map(|(b, segs)| (b.run.project.as_str(), "main", segs));
+    let children = subs
+        .iter()
+        .map(|s| (s.project.as_str(), "sub", s.segs.clone()));
+    let mut days: BTreeMap<(i64, &str, &str), Vec<(i64, i64)>> = BTreeMap::new();
+    for (project, kind, segs) in mains.chain(children) {
+        let mut own: BTreeMap<i64, Vec<(i64, i64)>> = BTreeMap::new();
+        for (day, piece) in split_by_local_day(&segs, tz) {
+            own.entry(day).or_default().push(piece);
+        }
+        for (day, pieces) in own {
+            days.entry((day, project, kind))
+                .or_default()
+                .extend(to_minutes(merge_intervals(pieces)));
+        }
+    }
+    days.into_iter()
+        .filter_map(|((day, project, kind), mut intervals)| {
+            let date = local_day(day, window)?;
+            intervals.sort_unstable();
+            (!intervals.is_empty()).then(|| AgentActivity {
+                date,
+                project: project.to_string(),
+                kind,
+                intervals,
+            })
+        })
+        .collect()
+}
+
+const DAY_SEC: i64 = 86_400;
+
+/// Cut unix-second intervals at local midnight: (day number, seconds within that day).
+fn split_by_local_day(segs: &[(i64, i64)], tz: &FixedOffset) -> Vec<(i64, (i64, i64))> {
+    let offset = tz.local_minus_utc() as i64;
+    let mut out = Vec::new();
+    for &(start, end) in segs {
+        let (mut at, end) = (start + offset, end + offset);
+        while at < end {
+            let day = at.div_euclid(DAY_SEC);
+            let stop = end.min((day + 1) * DAY_SEC);
+            out.push((day, (at - day * DAY_SEC, stop - day * DAY_SEC)));
+            at = stop;
+        }
+    }
+    out
+}
+
+/// Seconds of a day rounded to whole minutes; what rounds to nothing is dropped.
+fn to_minutes(seconds: Vec<(i64, i64)>) -> impl Iterator<Item = (i64, i64)> {
+    seconds
+        .into_iter()
+        .map(|(a, b)| ((a + 30) / 60, (b + 30) / 60))
+        .filter(|(a, b)| b > a)
+}
+
+/// The date of a day number, unless it falls outside the report's window.
+fn local_day(day: i64, window: (Option<NaiveDate>, Option<NaiveDate>)) -> Option<String> {
+    let date = DateTime::from_timestamp(day * DAY_SEC, 0)?.date_naive();
+    let outside = window.0.is_some_and(|f| date < f) || window.1.is_some_and(|t| date > t);
+    (!outside).then(|| date.to_string())
 }
 
 /// One cell of the weekday x hour heatmap: agent work that started in that local hour of that weekday.
@@ -3000,6 +3094,7 @@ fn run() -> Result<()> {
         runs_weekly_total: weekly_totals(&run_builds, &sub_work, tz(), &outcomes),
         runs_heat: heatmap(&working_threads(&run_builds, &sub_work), tz()),
         activity: activity(&intervals_by_proj_day, tz(), (from, to)),
+        agent_activity: agent_activity(&run_builds, &sub_work, tz(), (from, to)),
         landed_daily: outcomes
             .daily
             .into_iter()
@@ -3631,7 +3726,7 @@ mod run_tests {
     fn a_main_agent_waiting_on_one_subagent_counts_once_not_twice() {
         let base = t0();
         let t = totals(
-            &[main_run("s1", base, base + 600)],
+            &[waiting(main_run("s1", base, base + 600), base, base + 600)],
             &[sub("s1", base, base + 600)],
             &utc(),
         );
@@ -3650,12 +3745,65 @@ mod run_tests {
         assert!((t[0].subagent_hours * 3600.0 - 600.0).abs() < 1e-6);
     }
 
+    fn waiting(mut b: RunBuild, a: i64, z: i64) -> RunBuild {
+        b.child_waits = vec![(a, z)];
+        b
+    }
+
+    #[test]
+    fn a_background_subagent_and_the_main_agent_both_count() {
+        let base = t0();
+        // launched in the background: the call returns after a second, the main agent keeps working
+        let main = waiting(main_run("s1", base, base + 600), base + 60, base + 61);
+        let t = totals(&[main], &[sub("s1", base + 60, base + 540)], &utc());
+        assert!((t[0].hours_all * 3600.0 - (599.0 + 480.0)).abs() < 1e-6);
+        assert_eq!(t[0].peak_parallel_all, 2);
+    }
+
+    #[test]
+    fn waiting_without_any_recorded_subagent_work_is_kept() {
+        let base = t0();
+        // the subagent's file is silent for part of the wait: only the covered part is dropped
+        let main = waiting(main_run("s1", base, base + 600), base + 60, base + 540);
+        let t = totals(&[main], &[sub("s1", base + 100, base + 200)], &utc());
+        assert!((t[0].hours_all * 3600.0 - 600.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_wait_that_never_ends_stops_at_the_end_of_the_run() {
+        let base = t0();
+        let main = waiting(main_run("s1", base, base + 600), base + 300, i64::MAX);
+        let t = totals(&[main], &[sub("s1", base, base + 900)], &utc());
+        assert!((t[0].hours_all * 3600.0 - (300.0 + 900.0)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_run_knows_when_it_was_waiting_for_a_child() {
+        let events = [
+            asked(0),
+            asks(10, "Agent", "a"),
+            answered(100, "a"),
+            asks(120, "Workflow", "w"),
+            says(200),
+        ];
+        let runs = build_runs(&events, 900, &[]);
+        let at = 1_800_000_000;
+        assert_eq!(
+            runs[0].child_waits,
+            vec![(at + 10, at + 100), (at + 120, i64::MAX)]
+        );
+    }
+
     #[test]
     fn parallel_subagents_show_up_and_the_main_agents_waiting_time_is_dropped() {
         let base = t0();
-        // main works 0..600; subagent A 60..540 and B 120..480 overlap each other
+        // main works 0..600, waiting 60..540 on subagent A (60..540) and B (120..480), which overlap
         let t = totals(
-            &[main_run("s1", base, base + 600)],
+            &[waiting(
+                main_run("s1", base, base + 600),
+                base + 60,
+                base + 540,
+            )],
             &[
                 sub("s1", base + 60, base + 540),
                 sub("s1", base + 120, base + 480),
@@ -3937,7 +4085,11 @@ mod run_tests {
         let mut s = sub("s1", base + 60, base + 540);
         s.project = "git-p".into();
         let t = weekly_totals(
-            &[proj_run("s1", "git-p", base, base + 600)],
+            &[waiting(
+                proj_run("s1", "git-p", base, base + 600),
+                base + 60,
+                base + 540,
+            )],
             &[s],
             &utc(),
             &outcomes("2026-11-09", 0, 1, 0),
