@@ -276,5 +276,17 @@ class Replies(unittest.TestCase):
             self.assertEqual(sum(x['replies'] for x in r[key]), 2, key)
 
 
+class Unpriced(unittest.TestCase):
+    run_report = UsageRegression.run_report
+
+    def test_models_without_a_price_are_listed_with_their_tokens(self):
+        unknown = assistant('u', '2026-10-02T01:00:00Z', request='ru')
+        unknown['message']['model'] = 'claude-next-9'
+        silent = assistant('s', '2026-10-02T01:00:01Z', request='rs')
+        silent['message'].update(model='<synthetic>', usage={'input_tokens': 0, 'output_tokens': 0})
+        r = self.run_report({'p/a.jsonl': [unknown, silent, assistant('k', '2026-10-02T01:00:02Z')]})
+        self.assertEqual(r['summary']['unpriced'], [{'model': 'claude-next-9', 'tokens': 1110}])
+
+
 if __name__ == '__main__':
     unittest.main()

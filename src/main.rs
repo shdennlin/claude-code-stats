@@ -1190,6 +1190,13 @@ struct Summary {
     /// Recorded by Claude Code but in no transcript line; not part of `cost_usd`.
     unattributed_usd: f64,
     cache_hit_rate: f64,
+    unpriced: Vec<Unpriced>, // models with no verified price: their tokens cost nothing above
+}
+
+#[derive(Debug, Serialize)]
+struct Unpriced {
+    model: String,
+    tokens: u64,
 }
 
 #[derive(Debug, Default, Serialize, Clone)]
@@ -3082,6 +3089,13 @@ fn run() -> Result<()> {
         cost_usd: grand_cost,
         unattributed_usd: sessions.iter().map(|s| s.unattributed_usd).sum(),
         cache_hit_rate,
+        unpriced: unpriced_models
+            .iter()
+            .map(|(model, &tokens)| Unpriced {
+                model: model.clone(),
+                tokens,
+            })
+            .collect(),
     };
 
     // build sorted vectors

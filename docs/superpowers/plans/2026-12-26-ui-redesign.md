@@ -399,7 +399,7 @@ by_branch[].project、runs[].dur_source、runs_git.prs_by_subject_only、quota.f
 
 **Files:** Modify `src/main.rs`；Test `tests/usage_regression.py`
 
-- [ ] `summary.unpriced`；測試：未知模型列出且 tokens 正確，0 token 的 `<synthetic>` 不列。橫幅在 Task 20。Commit。
+- [x] `summary.unpriced`；測試：未知模型列出且 tokens 正確，0 token 的 `<synthetic>` 不列。橫幅在 Task 20。Commit。
 
 ### Task 14: 撞牆預測、`--quota-only`、quota 收尾
 

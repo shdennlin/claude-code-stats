@@ -80,6 +80,7 @@ class Anonymize(unittest.TestCase):
         self.assertEqual(plugins, {p['name'] for p in d['by_plugin']})
         skill = d['by_skill'][0]['name']
         self.assertEqual(skill, 'skill-01')
+        self.assertEqual({u['model'].split('-')[0] for u in d['summary']['unpriced']}, {'model'})
         self.assertIn(skill, {k for s in d['sessions'] for k in s['by_skill']})
         self.assertIn(skill, {k for p in d['projects'] for k in p['by_skill']})
         triggers = {t['name'] for t in d['by_trigger']}

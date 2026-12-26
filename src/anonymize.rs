@@ -304,6 +304,9 @@ pub(crate) fn anonymize(r: &mut Report, keep_projects: BTreeSet<String>) {
     for m in &mut r.by_model {
         m.name = n.model(&m.name);
     }
+    for u in &mut r.summary.unpriced {
+        u.model = n.model(&u.model);
+    }
 
     let mut titles: HashMap<String, Option<String>> = HashMap::new();
     let mut titled = 0u64;
