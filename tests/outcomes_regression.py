@@ -102,7 +102,7 @@ class Outcomes(unittest.TestCase):
     def report(self, *extra):
         out = self.base / f'out{abs(hash(extra))}'
         env = {**os.environ, 'HOME': str(self.home), 'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_NOSYSTEM': '1'}
-        subprocess.run([str(BIN), '--dir', str(self.projects), '--out', str(out), '--all', '--tz', 'UTC', '--format', 'json', *extra],
+        subprocess.run([str(BIN), '--no-quota', '--dir', str(self.projects), '--out', str(out), '--all', '--tz', 'UTC', '--format', 'json', *extra],
                        capture_output=True, text=True, check=True, env=env)
         d = json.loads((out / 'data.json').read_text())
         return d, {w['week']: w for w in d['runs_weekly_total']}
@@ -195,7 +195,7 @@ class RepoConfigCannotRunPrograms(unittest.TestCase):
             (projects / 'proj-cfg').mkdir(parents=True)
             (projects / 'proj-cfg/s.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows))
             env = {**os.environ, 'HOME': str(home), 'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_NOSYSTEM': '1'}
-            r = subprocess.run([str(BIN), '--dir', str(projects), '--out', str(base / 'out'), '--all', '--tz', 'UTC',
+            r = subprocess.run([str(BIN), '--no-quota', '--dir', str(projects), '--out', str(base / 'out'), '--all', '--tz', 'UTC',
                                 '--format', 'json'], capture_output=True, text=True, env=env)
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertFalse(marker.exists(), 'the repository config ran gpg.program')
@@ -233,7 +233,7 @@ class RepoConfigCannotRunPrograms(unittest.TestCase):
             # and the test could not tell a fixed build from an unfixed one
             env = {**os.environ, 'HOME': str(home)}
             env.pop('GIT_CONFIG_GLOBAL', None); env.pop('GIT_CONFIG_NOSYSTEM', None)
-            r = subprocess.run([str(BIN), '--dir', str(projects), '--out', str(base / 'out'), '--all', '--tz', 'UTC',
+            r = subprocess.run([str(BIN), '--no-quota', '--dir', str(projects), '--out', str(base / 'out'), '--all', '--tz', 'UTC',
                                 '--format', 'json'], capture_output=True, text=True, env=env)
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertFalse(marker.exists(), 'a missing object was lazy-fetched through the ext remote')

@@ -97,8 +97,35 @@ The HTML viewer also supports merge rules interactively (no rerun needed) — us
 | File | Contents |
 |---|---|
 | `data.json` | Full structured report — `summary`, `projects`, `sessions`, `session_days`, `daily`, `by_model`, `by_skill`, `by_plugin`, `by_tool`, `by_mcp_server`, `by_content_type`, `by_stop_reason`, `by_branch`, `by_hour`, `by_weekday`, plus the Runs view: `runs`, `by_trigger`, `runs_weekly`, `runs_weekly_total`, `runs_git`. |
+| `quota` in `data.json` | Quota burn: `series` (per window), `resets`, `promos`, `notes`. |
 | `daily.csv` / `projects.csv` / `sessions.csv` | Flat CSVs for spreadsheet drilling. |
 | `report.html` | Self-contained interactive viewer (data embedded). Open in any browser. Filters, charts, sortable tables, drilldown, localStorage-persisted state. |
+
+## Burn rate
+
+The Overview tab starts with the weekly curve: quota burned since each reset, this week against the past five, with
+a safe-pace line and the time the meter would reach 100% at the last 24 hours' pace. Below it is how fast you are
+spending: API-equivalent dollars per hour from your transcripts, and
+quota percent per hour for the 5-hour, weekly and Fable weekly windows, in 1h / 3h / 1d slots with reset markers: a solid line for the weekly reset, dashed ones for the
+others. Pinch or ⌘/Ctrl + scroll zooms, dragging moves, double-click shows everything again.
+
+Quota percentages are read (never written) from two places:
+
+| Source | Has |
+|---|---|
+| `~/.local/share/claude-rate-limits/history.jsonl` | 5h and weekly, written by a status line command of your own (rows of `ts, five_pct, five_reset, week_pct, week_reset`) |
+| Syrtis `quota-pace-history-v3.json` (macOS, schema 4) | 5h, weekly and Fable weekly |
+
+Each run appends new samples to `~/.local/share/cc-stats/quota-history.jsonl`, which is never rewritten, and every
+figure comes from that file. Samples exist only while Claude Code or Syrtis is running, so run `cc-stats` every few
+weeks to keep history that Syrtis may drop. Silences over 2 hours are left empty.
+
+- **Resets** are detected, not configured: the scheduled weekly one, an extra full reset, and a Fable reset (which
+  also removes Fable's share from the weekly total). A fall in percent is never counted as negative burn.
+- **Normal quota** multiplies percentages during the 2026-12-22 to 2027-01-03 double-limit promotion by 2, so
+  weeks can be compared.
+- **Full week / 5h window ≈** divides the dollars by the percent they used. It only sees this machine.
+- `--no-quota` reads and writes none of this; `--anonymize` does the same.
 
 ## What's measured
 
@@ -130,7 +157,7 @@ The HTML viewer also supports merge rules interactively (no rerun needed) — us
 
 ### Pricing table (USD per million tokens)
 
-Standard first-party API rates, checked **2026-10-09** against
+Standard first-party API rates, checked **2026-12-25** against
 [Anthropic's pricing documentation](https://platform.claude.com/docs/en/about-claude/pricing).
 Models are matched by version, including dated snapshots and `-latest` aliases.
 
@@ -139,10 +166,10 @@ Models are matched by version, including dated snapshots and `-latest` aliases.
 | Fable / Mythos 5.2 | 8 | 40 | 10 | 16 | 0.20 |
 | Fable / Mythos 5.1 | 10 | 50 | 12.50 | 20 | 0.25 |
 | Fable / Mythos 5 | 10 | 50 | 12.50 | 20 | 1.00 |
-| Opus 5.5 | 4 | 20 | 5 | 8 | 0.20 |
+| Opus 5.6 / 5.5 | 4 | 20 | 5 | 8 | 0.20 |
 | Opus 5 / 4.8 / 4.7 / 4.6 / 4.5 | 5 | 25 | 6.25 | 10 | 0.50 |
 | Opus 4.1 / 4 | 15 | 75 | 18.75 | 30 | 1.50 |
-| Sonnet 5.5 | 2 | 10 | 2.50 | 4 | 0.10 |
+| Sonnet 5.6 / 5.5 | 2 | 10 | 2.50 | 4 | 0.10 |
 | Sonnet 5 | 2 | 10 | 2.50 | 4 | 0.20 |
 | Sonnet 4.6 / 4.5 / 4 | 3 | 15 | 3.75 | 6 | 0.30 |
 | Haiku 5.5, prompt ≤100k | 0.10 | 0.50 | 0.125 | 0.20 | 0.01 |
@@ -155,7 +182,7 @@ are excluded. Each request uses its own tier. When a message includes an
 `iterations` breakdown that reconciles with its usage totals, each iteration is
 priced separately; otherwise the top-level usage is used as an estimate.
 
-Recorded `usage.speed: "fast"` doubles rates for Opus 5.5, Opus 5, and Opus 4.8.
+Recorded `usage.speed: "fast"` doubles rates for Fable / Mythos 5.2, Opus 5.6, Opus 5.5, Opus 5, and Opus 4.8.
 Recorded `usage.inference_geo: "us"` applies a 1.1× multiplier. Both stack with
 cache pricing. Missing modifiers use standard global pricing.
 

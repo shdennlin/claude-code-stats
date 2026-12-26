@@ -28,8 +28,10 @@ test: ## Run unit and report regression tests
 	python3 tests/usage_regression.py
 	python3 tests/runs_regression.py
 	python3 tests/outcomes_regression.py
+	python3 tests/quota_regression.py
 	node tests/report_dates.cjs
 	node tests/runs_view.cjs
+	node tests/burn_view.cjs
 
 clean: ## Remove build artifacts
 	cargo clean
