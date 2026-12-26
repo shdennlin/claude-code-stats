@@ -8,8 +8,8 @@ const data = {summary: {earliest:'2026-10-01', latest:'2026-10-02', tz_offset:'+
   sessions: [], session_days: [], projects: [], daily: []};
 const context = vm.createContext({console});
 vm.runInContext(script.replace('/*__CC_STATS_DATA__*/null', JSON.stringify(data)) +
-  '\nglobalThis.api={burnBuckets, burnChange, weekTotal, quotaValue, quotaWeeks, zoomView, panView};', context);
-const {burnBuckets, burnChange, weekTotal, quotaValue, quotaWeeks, zoomView, panView} = context.api;
+  '\nglobalThis.api={burnBuckets, burnChange, weekTotal, quotaValue, quotaWeeks, zoomView, panView, weekCurves, weekEta};', context);
+const {burnBuckets, burnChange, weekTotal, quotaValue, quotaWeeks, zoomView, panView, weekCurves, weekEta} = context.api;
 // results come from another realm: compare them as plain JSON
 const same = (a, b, m = 'same JSON') => assert.deepEqual(JSON.parse(JSON.stringify(a)), b, m);
 
@@ -90,5 +90,35 @@ same(panView({from: 100, to: 200}, full, 50), {from: 150, to: 250});
 same(panView({from: 100, to: 200}, full, -500), {from: 0, to: 100}, 'stops at the start');
 same(panView({from: 100, to: 200}, full, 5000), {from: 900, to: 1000}, 'stops at the end');
 assert.equal(panView(null, full, 50), null, 'nothing to pan when everything shows');
+
+// ---- cumulative curve per weekly window, and when the meter reaches 100% ----
+const W = 7 * 86400, r1 = local('00:00') + W, r2 = r1 + W;
+const s2 = (t, pct, level, reset, extra = {}) => ({t, pct, norm: pct * 2, level, reset, gapped: false, ...extra});
+q = quota({week: [
+  s2(local('01:00'), 10, 10, r1), s2(local('03:00'), 20, 30, r1 + 60), s2(local('05:00'), 0, 0, r1),
+  s2(local('00:00') + W + 3600, 6, 6, r2), s2(local('00:00') + W + 7200, 6, 12, r2, {gapped: true})]});
+let w = weekCurves(q, local('00:00') + W + 3 * 3600, false);
+assert.equal(w.length, 2, 'reset times within an hour are one window');
+same(w[0].points.slice(0, 6), [{x:0,y:0}, {x:1,y:10}, {x:2,y:10}, {x:3,y:30}, {x:4,y:30}, {x:5,y:30}]);
+assert.equal(w[0].points.length, 169, 'a finished week runs the full seven days');
+same(w[1].points, [{x:0,y:0}, {x:1,y:6}, {x:2,y:12}, {x:3,y:12}], 'the running week stops now');
+assert.equal(w[1].start, r1);
+assert.equal(weekCurves(q, local('00:00') + W + 3600, true)[1].points[1].y, 12, 'normalized');
+same(w[0].meter.slice(3, 6), [{x:3,y:30}, {x:4,y:30}, {x:5,y:0}], 'the dashboard reading follows resets');
+same(weekCurves(null, 0, false), []);
+
+// 48% burned in the last day = 2%/h; the meter is at 40%, so 30h to go
+const now2 = local('00:00') + W + 86400;
+q = quota({week: [s2(now2 - 3600, 48, 40, r2)]});
+let e = weekEta(q, now2);
+same([e.level, e.rate, e.eta, e.reset], [40, 2, now2 + 30 * 3600, r2]);
+q = quota({week: [s2(now2 - 3600, 2.4, 40, r2)]});
+e = weekEta(q, now2);
+assert.equal(e.eta, null, 'resets before it gets there');
+assert.equal(Math.round(e.atReset), 40 + Math.round(0.1 * (r2 - now2) / 3600));
+assert.equal(weekEta(quota({week: [s2(now2 - 3600, 0, 40, r2)]}), now2).eta, null, 'idle');
+assert.equal(weekEta(quota({week: [s2(now2 - 3600, 5, 100, r2)]}), now2).eta, now2, 'already there');
+assert.equal(weekEta(q, r2 + 1), null, 'no reading for the running window yet');
+assert.equal(weekEta(null, now2), null);
 
 console.log('Burn view: buckets, rate of change, week totals and window estimate behave.');

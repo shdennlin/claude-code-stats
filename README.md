@@ -103,7 +103,9 @@ The HTML viewer also supports merge rules interactively (no rerun needed) — us
 
 ## Burn rate
 
-The Overview tab starts with how fast you are spending: API-equivalent dollars per hour from your transcripts, and
+The Overview tab starts with the weekly curve: quota burned since each reset, this week against the past five, with
+a safe-pace line and the time the meter would reach 100% at the last 24 hours' pace. Below it is how fast you are
+spending: API-equivalent dollars per hour from your transcripts, and
 quota percent per hour for the 5-hour, weekly and Fable weekly windows, in 1h / 3h / 1d slots with reset markers: a solid line for the weekly reset, dashed ones for the
 others. Pinch or ⌘/Ctrl + scroll zooms, dragging moves, double-click shows everything again.
 

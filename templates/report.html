@@ -180,15 +180,22 @@
   <section class="row" id="summary-cards"></section>
 
   <section class="panel" style="margin-bottom:16px">
-    <h2>Burn rate <span class="muted" style="font-size:12px;font-weight:normal">— API-equivalent $ and quota percent per hour (scan TZ)</span></h2>
-    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px" id="burn-controls">
-      <button data-size="1" style="width:auto">1h</button>
-      <button data-size="3" style="width:auto">3h</button>
-      <button data-size="24" style="width:auto">1d</button>
-      <button data-norm="0" style="width:auto;margin-left:12px">Actual</button>
+    <h2>Burn rate <span class="muted" style="font-size:12px;font-weight:normal">— how fast the week fills up (scan TZ)</span></h2>
+    <div style="display:flex;gap:6px;margin-bottom:10px">
+      <button data-norm="0" style="width:auto">Actual</button>
       <button data-norm="1" style="width:auto">Normal quota</button>
     </div>
     <div class="row" id="burn-cards" style="margin-bottom:10px"></div>
+    <div id="burn-week-box">
+      <div class="muted" style="font-size:12px;margin-bottom:4px">Weekly quota burned since each reset, including what extra resets wiped. Above the dashed green line means hitting 100% before the week ends. Not affected by the date or project filters.</div>
+      <div class="chart-wrap tall"><canvas id="ch-week"></canvas></div>
+    </div>
+    <h2 style="margin-top:18px">Per hour <span class="muted" style="font-size:12px;font-weight:normal">— API-equivalent $ and quota percent per hour</span></h2>
+    <div style="display:flex;gap:6px;margin-bottom:10px">
+      <button data-size="1" style="width:auto">1h</button>
+      <button data-size="3" style="width:auto">3h</button>
+      <button data-size="24" style="width:auto">1d</button>
+    </div>
     <div class="muted" style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12px;margin-bottom:4px">
       <span id="burn-range"></span>
       <span>pinch or ⌘/Ctrl + scroll to zoom · drag or swipe sideways to move · double-click to show all</span>
@@ -837,7 +844,7 @@ function init() {
     sesFilterInput.value = state.sesFilter;
     sesFilterInput.addEventListener('input', e => { state.sesFilter = e.target.value; render(); });
   }
-  for (const b of document.querySelectorAll('#burn-controls button')) {
+  for (const b of document.querySelectorAll('button[data-size], button[data-norm]')) {
     b.addEventListener('click', () => {
       if (b.dataset.size) state.burnSize = Number(b.dataset.size);
       else state.burnNorm = b.dataset.norm === '1';
@@ -1876,6 +1883,48 @@ function burnChange(rows, quota, spanH, now, normalized) {
   return {cost: change(cost(mid, now), cost(start, mid)), h5: of('5h'), week: of('week'), fable: of('fable')};
 }
 
+const WEEK_SEC = 7 * 86400;
+const WEEKS_SHOWN = 6;
+
+// One curve per weekly window, hour by hour since it opened: `points` is everything burned (also what an extra reset
+// wiped), `meter` is what the dashboard read.
+function weekCurves(quota, now, normalized) {
+  const windows = [];
+  for (const i of quotaSeries(quota, 'week')) {
+    const last = windows[windows.length - 1];
+    if (last && Math.abs(i.reset - last.reset) <= 3600) last.items.push(i);
+    else windows.push({reset: i.reset, items: [i]});
+  }
+  return windows.slice(-WEEKS_SHOWN).map(({reset, items}) => {
+    const start = reset - WEEK_SEC;
+    const hours = Math.max(0, Math.min(168, Math.floor((now - start) / 3600)));
+    const points = [], meter = [];
+    let burned = 0, level = 0, next = 0;
+    for (let h = 0; h <= hours; h++) {
+      for (; next < items.length && items[next].t <= start + h * 3600; next++) {
+        burned += normalized ? items[next].norm : items[next].pct;
+        level = items[next].level;
+      }
+      points.push({x: h, y: burned});
+      meter.push({x: h, y: level});
+    }
+    return {start, reset, points, meter};
+  });
+}
+
+// When the weekly meter reaches 100% if the last 24 hours' pace goes on. null: no reading for the running window.
+function weekEta(quota, now) {
+  const series = quotaSeries(quota, 'week');
+  const last = series[series.length - 1];
+  if (!last || last.reset <= now) return null;
+  const rate = series.filter(i => !i.gapped && i.t > now - 86400 && i.t <= now)
+    .reduce((sum, i) => sum + i.pct, 0) / 24;
+  const {level, reset} = last;
+  let eta = level >= 100 ? now : rate > 0 ? now + (100 - level) / rate * 3600 : null;
+  if (eta !== null && eta >= reset) eta = null;
+  return {level, rate, reset, eta, atReset: level + rate * (reset - now) / 3600};
+}
+
 // Everything burned since the last scheduled weekly reset, including what an extra reset wiped from the dashboard.
 function weekTotal(quota, window, now, normalized) {
   const series = quotaSeries(quota, window);
@@ -2073,12 +2122,73 @@ function burnCard(label, val, sub) {
     el('div', {class: 'label'}, label), el('div', {class: 'val'}, val), el('div', {class: 'sub'}, sub));
 }
 
+const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+// epoch seconds -> "Tue 14:00" in the scan TZ
+const dayTime = t => {
+  const d = new Date((t + tzOffsetSec()) * 1000);
+  return DAY_NAMES[d.getUTCDay()] + ' ' + d.toISOString().slice(11, 16);
+};
+
+function renderWeekCurves(quota, now, norm) {
+  const weeks = weekCurves(quota, now, norm);
+  document.getElementById('burn-week-box').style.display = weeks.length ? '' : 'none';
+  if (!weeks.length) return;
+  const newest = weeks[weeks.length - 1];
+  const line = (label, data, color, width, dash) => ({
+    label, data, borderColor: color, backgroundColor: color, borderWidth: width, borderDash: dash || [],
+    pointRadius: 0, pointHoverRadius: 3});
+  const sets = weeks.map((w, n) => {
+    const current = w.reset > now, age = weeks.length - 1 - n;
+    // this week bold red, last week purple, older ones fading grey
+    const color = current ? '#ff6b6b' : n === weeks.length - (newest.reset > now ? 2 : 1) ? C_ACCENT2
+      : 'rgba(170,180,200,' + Math.max(0.35, 0.95 - 0.15 * age) + ')';
+    return line(current ? 'this week' : 'week of ' + burnTime(w.start).slice(0, 5), w.points,
+      color, current ? 3.5 : color === C_ACCENT2 ? 2 : 1.2);
+  });
+  // after an extra reset the dashboard reads lower than what was burned: that reading is what hits the wall
+  if (!norm && newest.reset > now && newest.points.some((p, i) => p.y - newest.meter[i].y > 1)) {
+    sets.push(line('this week on the dashboard', newest.meter, '#ff6b6b', 1.5, [3, 3]));
+  }
+  sets.push(line(norm ? 'safe pace (normal week)' : 'safe pace',
+    Array.from({length: 169}, (_, h) => ({x: h, y: 100 * h / 168})), C_GOOD, 1.5, [8, 5]));
+  makeChart('ch-week', {
+    type: 'line',
+    data: {datasets: sets},
+    options: {
+      maintainAspectRatio: false,
+      interaction: {mode: 'index', intersect: false},
+      scales: {
+        x: {type: 'linear', min: 0, max: 168, grid: {color: C_GRID},
+            ticks: {color: C_TEXT, stepSize: 24, callback: h => dayTime(newest.start + h * 3600)}},
+        y: {beginAtZero: true, suggestedMax: 100, grid: {color: C_GRID},
+            ticks: {color: C_TEXT, callback: v => v + '%'}},
+      },
+      plugins: {
+        legend: {labels: {color: C_TEXT}},
+        tooltip: {callbacks: {
+          title: items => dayTime(newest.start + items[0].parsed.x * 3600),
+          label: item => item.dataset.label + ': ' + fmtNum(item.parsed.y, 0) + '%',
+        }},
+      },
+    },
+  });
+}
+
+function weekEtaCard(quota, now) {
+  const e = weekEta(quota, now);
+  if (!e) return burnCard('Week limit at last-24h pace', '—', 'no reading for this week yet');
+  const value = e.eta === null ? 'not before reset' : e.level >= 100 ? 'reached' : dayTime(e.eta);
+  return burnCard('Week limit at last-24h pace', value,
+    'now ' + fmtNum(e.level, 0) + '% · ' + fmtNum(e.rate, 1) + '%/h · resets ' + dayTime(e.reset) +
+    (e.eta === null ? ' at about ' + fmtNum(Math.min(100, e.atReset), 0) + '%' : ''));
+}
+
 function renderBurn() {
   const quota = DATA.quota || null;
   const all = DATA.session_days || [];
   const rows = mergedSessions().sessions.filter(s => state.projects.has(s.project));
   const norm = state.burnNorm, size = state.burnSize, now = burnNow();
-  for (const b of document.querySelectorAll('#burn-controls button')) {
+  for (const b of document.querySelectorAll('button[data-size], button[data-norm]')) {
     const on = b.dataset.size ? Number(b.dataset.size) === size : (b.dataset.norm === '1') === norm;
     b.style.borderColor = on ? 'var(--accent)' : '';
     b.style.color = on ? 'var(--accent)' : '';
@@ -2132,6 +2242,8 @@ function renderBurn() {
 
   const cards = document.getElementById('burn-cards');
   clear(cards);
+  renderWeekCurves(quota, now, norm);
+  if (quota) cards.appendChild(weekEtaCard(quota, now));
   const arrow = p => p === null ? '—' : (p >= 0 ? '▲ ' : '▼ ') + fmtNum(Math.abs(p), 0) + '%';
   const pctText = v => v === null ? '—' : fmtNum(v, 0) + '%';
   for (const [span, label] of [[24, 'Last 24h'], [168, 'Last 7d']]) {

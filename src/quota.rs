@@ -163,6 +163,9 @@ pub struct Increment {
     pub pct: f64,
     pub norm: f64,
     pub gapped: bool,
+    /// What the dashboard read at `t`, and when that window ends.
+    pub level: f64,
+    pub reset: i64,
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -283,6 +286,8 @@ pub fn derive(samples: &[Sample]) -> QuotaReport {
                 pct,
                 norm: pct * mult,
                 gapped: cur.t - prev.t > GAP_SEC,
+                level: cur.pct,
+                reset: cur.reset,
             });
 
             let scheduled = advanced && cur.t >= prev.reset;
@@ -521,6 +526,16 @@ mod tests {
             s(Window::Week, 20, 52.0, R + 120),
         ]);
         assert_eq!(pcts(&q, "week"), [1.0, 1.0]);
+    }
+
+    #[test]
+    fn increments_carry_the_meter_reading_and_its_window() {
+        let q = derive(&week(&[(0, 40.0), (40, 60.0), (80, 5.0)]));
+        let got: Vec<(f64, i64)> = q.series["week"]
+            .iter()
+            .map(|i| (i.level, i.reset))
+            .collect();
+        assert_eq!(got, [(60.0, R * 60), (5.0, R * 60)]);
     }
 
     #[test]
