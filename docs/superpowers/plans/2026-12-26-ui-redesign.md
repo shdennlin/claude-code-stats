@@ -535,5 +535,6 @@ CC.select.burn.* / CC.select.runs.*   // 現有函式搬入；weekEta 移除
 
 ## 決策紀錄
 
-- D1（Task 1）：非公開格式的模型 id（不是 `claude-*`，或含 `/`、`:`）也換代號 `model-NN`，因為雲端部署 id 可能帶帳號。
+- D1（Task 1）：價格表認不得的模型 id 換代號 `model-NN`，因為代理或雲端部署 id 可能帶公司名或帳號。
+- D3（Task 1）：`--merge` 只有 `PATTERN=LABEL` 明寫的 label 保留；裸 pattern 是真實路徑的一部分，照樣換代號。
 - D2（Task 1）：不在內建清單的非 MCP 工具名換成 `tool-NN`；清單採白名單，新的內建工具會暫時顯示代號。

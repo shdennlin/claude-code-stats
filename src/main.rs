@@ -121,6 +121,8 @@ struct Args {
 struct MergeRule {
     pattern: String,
     label: String,
+    /// The user wrote `PATTERN=LABEL`; a bare pattern is part of a real path, not a chosen name.
+    explicit: bool,
 }
 
 fn parse_merges(args: &[String]) -> Vec<MergeRule> {
@@ -129,10 +131,12 @@ fn parse_merges(args: &[String]) -> Vec<MergeRule> {
             Some((p, l)) => MergeRule {
                 pattern: p.trim().to_string(),
                 label: l.trim().to_string(),
+                explicit: true,
             },
             None => MergeRule {
                 pattern: s.trim().to_string(),
                 label: s.trim().to_string(),
+                explicit: false,
             },
         })
         .collect()
@@ -2748,7 +2752,11 @@ fn run() -> Result<()> {
     report.runs_weekly = weekly_triggers(&report.runs);
 
     if args.anonymize {
-        let labels = merges.iter().map(|m| m.label.clone()).collect();
+        let labels = merges
+            .iter()
+            .filter(|m| m.explicit)
+            .map(|m| m.label.clone())
+            .collect();
         anonymize::anonymize(&mut report, labels);
     }
 

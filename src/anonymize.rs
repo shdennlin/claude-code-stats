@@ -4,7 +4,7 @@
 //! everywhere it appears. Names that ship with Claude Code stay readable: they say nothing about
 //! the user. Anything not on those lists is treated as custom.
 
-use super::{Report, PLAIN_PROMPT};
+use super::{pricing, Report, PLAIN_PROMPT};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 const BRANCHES: &[&str] = &["main", "master", "develop", "HEAD", ""];
@@ -239,11 +239,10 @@ impl Names {
         }
     }
 
-    /// Public model ids stay. A proxy or cloud deployment id can carry an account number.
+    /// Only models on the price list stay readable. Anything else may be a proxy or cloud
+    /// deployment id, which can carry a company name or an account number.
     fn model(&mut self, name: &str) -> String {
-        let public =
-            name == "<synthetic>" || (name.starts_with("claude-") && !name.contains(['/', ':']));
-        if public {
+        if name == "<synthetic>" || pricing(name, 0).is_some() {
             name.to_string()
         } else {
             self.model.get(name)
@@ -258,7 +257,7 @@ fn rekey<V>(map: &mut BTreeMap<String, V>, mut alias: impl FnMut(&str) -> String
         .collect();
 }
 
-/// `keep_projects` are the labels the user chose with `--merge`.
+/// `keep_projects` are the labels the user spelled out with `--merge PATTERN=LABEL`.
 pub(crate) fn anonymize(r: &mut Report, keep_projects: BTreeSet<String>) {
     let mut skill_names: BTreeSet<String> = r.by_skill.iter().map(|s| s.name.clone()).collect();
     skill_names.extend(r.runs.iter().flat_map(|run| run.skills.iter().cloned()));

@@ -25,6 +25,11 @@ def generate(tmp, *args):
     odd.prompt(make_fixture.at(14, 1))
     odd.reply(make_fixture.at(14, 1, 5), 'p1', model='arn:private-proxy:123456/model')
     odd.write(base / 'projects' / '-beta' / 'sess-xss-proxy.jsonl')
+    # a proxy may name its deployment like a Claude model
+    named = make_fixture.Transcript('sess-xss-named', make_fixture.BETA, 'main')
+    named.prompt(make_fixture.at(15, 1))
+    named.reply(make_fixture.at(15, 1, 5), 'n1', model='claude-private-proxy')
+    named.write(base / 'projects' / '-beta' / 'sess-xss-named.jsonl')
     subprocess.run([str(BIN), '--no-quota', '--no-git', '--dir', str(base / 'projects'), '--out',
                     str(base / 'out'), '--all', '--tz', '+08:00', *args],
                    capture_output=True, text=True, check=True)
@@ -76,6 +81,12 @@ class Anonymize(unittest.TestCase):
         self.assertEqual([m['name'] for m in self.data['by_mcp_server']], ['mcp-01'])
         self.assertIn('main', {b['name'] for b in self.data['by_branch']})
         self.assertIn('claude-opus-5', {m['name'] for m in self.data['by_model']})
+
+    def test_a_bare_merge_pattern_is_not_a_label_to_keep(self):
+        with tempfile.TemporaryDirectory(prefix='cc-stats-anon-') as tmp:
+            out = generate(tmp, '--anonymize', '--merge', 'secretproj')
+        for name, text in out.items():
+            self.assertNotIn('secretproj', text.lower(), name)
 
     def test_merge_labels_are_kept(self):
         with tempfile.TemporaryDirectory(prefix='cc-stats-anon-') as tmp:
