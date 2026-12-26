@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
-const html = fs.readFileSync(path.join(__dirname, '../templates/report.html'), 'utf8');
+const html = require('./ui_harness.cjs').html();
 const script = html.match(/<script>\s*([\s\S]*?)<\/script>/)[1].replace(/\ninit\(\);\s*$/, '');
 const data = {summary: {earliest:'2026-10-01', latest:'2026-10-02', tz_offset:'+08:00'},
   sessions: [], session_days: [], projects: [], daily: []};

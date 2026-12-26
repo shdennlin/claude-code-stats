@@ -248,7 +248,8 @@ Scanning all ~2k sessions / 280k messages on M-series MacBook: ~4s.
 .
 ├── Cargo.toml / Cargo.lock
 ├── src/main.rs                # parser + aggregation + CLI
-├── templates/report.html      # embedded into binary via include_str!
+├── build.rs                   # splices ui/ into one HTML file, embedded into the binary
+├── ui/                        # the report viewer: index.html, styles/, js/ (order in manifest.txt)
 ├── scripts/regen-demo.sh.example  # maintainer-only: regenerate docs/index.html
 ├── .github/workflows/
 │   ├── ci.yml                 # fmt + clippy + build + test on push/PR

@@ -302,9 +302,9 @@ by_branch[].project、runs[].dur_source、runs_git.prs_by_subject_only、quota.f
 
 **Files:** Create `build.rs`, `ui/**`, `tests/ui_harness.cjs`；Delete `templates/report.html`；Modify `src/main.rs`, `tests/{report_dates,runs_view,burn_view}.cjs`, `tests/runs_regression.py`（讀模板路徑處）, `README.md`, `scripts/regen-demo.sh.example`
 
-- [ ] 原樣搬移；Chart.js 暫時照舊。`build.rs` 對 `ui/` 設 `rerun-if-changed`，任何串入的 JS 含 `</script` 或 `<!--` 就建置失敗。
-- [ ] Node 測試改用 harness，斷言不變。`cargo package --list` 要包含 `ui/`。
-- [ ] 瀏覽器開 fixture 報表：與改動前一致、console 無錯誤。Commit。
+- [x] 原樣搬移；Chart.js 暫時照舊。`build.rs` 對 `ui/` 設 `rerun-if-changed`，任何串入的 JS 含 `</script` 或 `<!--` 就建置失敗。
+- [x] Node 測試改用 harness，斷言不變。`cargo package --list` 要包含 `ui/`。
+- [x] 瀏覽器開 fixture 報表：與改動前一致、console 無錯誤。Commit。
 
 ### Task 4: 精簡並壓縮 HTML 資料
 

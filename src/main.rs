@@ -19,7 +19,7 @@ mod git_outcomes;
 mod quota;
 mod scan;
 
-const REPORT_HTML_TEMPLATE: &str = include_str!("../templates/report.html");
+const REPORT_HTML_TEMPLATE: &str = include_str!(concat!(env!("OUT_DIR"), "/report.html"));
 
 /// JSON for embedding inside a `<script>` element. Names in the data come from transcripts (project,
 /// branch, command and skill names, titles), and `serde_json` leaves `<` alone, so a name containing

@@ -1,0 +1,13 @@
+# Files spliced into ui/index.html by build.rs, in this order.
+styles/legacy.css
+js/legacy/data.js
+js/legacy/helpers.js
+js/legacy/init.js
+js/legacy/merge-rules.js
+js/legacy/rebuild.js
+js/legacy/filtered.js
+js/legacy/render.js
+js/legacy/burn.js
+js/legacy/runs.js
+js/legacy/concurrency.js
+js/legacy/landed.js

@@ -38,7 +38,7 @@ const document = {
 const created = [];
 class Chart { constructor(canvas, cfg) { this.id = canvas.id; created.push({id: canvas.id, cfg, chart: this}); } destroy() { this.destroyed = true; } }
 
-const html = fs.readFileSync(path.join(__dirname, '../templates/report.html'), 'utf8');
+const html = require('./ui_harness.cjs').html();
 const script = html.match(/<script>\s*([\s\S]*?)<\/script>/)[1].replace(/\ninit\(\);\s*$/, '');
 
 // ---- fixture: runs spread over three weeks, two projects ----

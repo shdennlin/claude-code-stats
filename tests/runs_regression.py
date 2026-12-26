@@ -271,7 +271,12 @@ class ReportEmbedding(unittest.TestCase):
         subprocess.run([str(BIN), '--no-quota', '--dir', str(base / 'projects'), '--out', str(base / 'out'), '--all', '--tz', 'UTC'],
                        capture_output=True, text=True, check=True)
         cls.html = (base / 'out/report.html').read_text()
-        cls.template = (ROOT / 'templates/report.html').read_text()
+        files = [f.strip() for f in (ROOT / 'ui/manifest.txt').read_text().splitlines()]
+        parts = lambda ext: ''.join((ROOT / 'ui' / f).read_text() for f in files
+                                    if f.endswith(ext) and not f.startswith('#'))
+        cls.template = ((ROOT / 'ui/index.html').read_text()
+                        .replace('/*__CC_STYLES__*/', parts('.css'))
+                        .replace('/*__CC_SCRIPTS__*/', parts('.js')))
 
     @classmethod
     def tearDownClass(cls):

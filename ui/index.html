@@ -1,0 +1,334 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Claude Code Stats</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
+<style>
+/*__CC_STYLES__*/</style>
+</head>
+<body>
+
+<header>
+  <h1>Claude Code Stats</h1>
+  <div class="meta" id="meta"></div>
+</header>
+
+<nav class="tabs" id="view-tabs">
+  <button data-view="overview" class="active">Overview</button>
+  <button data-view="runs" id="tab-runs">Runs</button>
+</nav>
+
+<main>
+
+  <section class="panel">
+    <h2>Filters</h2>
+    <div class="filters">
+      <div class="field">
+        <label>From</label>
+        <input type="date" id="from">
+      </div>
+      <div class="field">
+        <label>To</label>
+        <input type="date" id="to">
+      </div>
+      <div class="field">
+        <label>Display timezone</label>
+        <select id="display-tz">
+          <option value="scan">Scan TZ (default)</option>
+          <option value="local">Local (browser)</option>
+          <option value="utc">UTC</option>
+        </select>
+      </div>
+      <div class="field" style="grid-column: 1 / -1">
+        <label>Quick window</label>
+        <div id="quick-window-btns" style="display:flex;gap:6px;flex-wrap:wrap"></div>
+      </div>
+      <div class="field" style="grid-column: 1 / -1">
+        <label>Merge projects (substring → label)</label>
+        <div class="rule-row">
+          <input type="text" id="merge-pattern" placeholder="pattern (substring of project path)">
+          <input type="text" id="merge-label" placeholder="label (display name)">
+          <button id="btn-add-merge" style="width:auto;padding:6px 12px">Add</button>
+        </div>
+        <div class="rule-list" id="merge-list"></div>
+      </div>
+      <div class="field" style="grid-column: 1 / -1">
+        <label>Omit projects (substring patterns — matched projects are hidden everywhere)</label>
+        <div class="rule-row">
+          <input type="text" id="omit-pattern" placeholder="pattern (substring of project path or label)">
+          <button id="btn-add-omit" style="width:auto;padding:6px 12px">Add</button>
+        </div>
+        <div class="rule-list" id="omit-list"></div>
+      </div>
+      <div class="field" style="grid-column: 1 / -1">
+        <label>Projects (counts reflect date filter; selection sticky across date changes)</label>
+        <div class="projects-list" id="projects-list"></div>
+      </div>
+    </div>
+    <div class="actions" style="margin-top:10px">
+      <button id="btn-all">Select all</button>
+      <button id="btn-none">Clear</button>
+      <button id="btn-reset">Reset filters</button>
+      <button id="btn-clear-storage" title="Clear localStorage and reload">Reset saved state</button>
+      <button id="btn-export">Export filtered JSON</button>
+    </div>
+  </section>
+
+<div id="view-overview" class="view">
+  <section class="row" id="summary-cards"></section>
+
+  <section class="panel" style="margin-bottom:16px">
+    <h2>Burn rate <span class="muted" style="font-size:12px;font-weight:normal">— how fast the week fills up (scan TZ)</span></h2>
+    <div style="display:flex;gap:6px;margin-bottom:10px">
+      <button data-norm="0" style="width:auto">Actual</button>
+      <button data-norm="1" style="width:auto">Normal quota</button>
+    </div>
+    <div class="row" id="burn-cards" style="margin-bottom:10px"></div>
+    <div id="burn-week-box">
+      <div class="muted" style="font-size:12px;margin-bottom:4px">Weekly quota burned since each reset, including what extra resets wiped. Above the dashed green line means hitting 100% before the week ends. Not affected by the date or project filters.</div>
+      <div class="chart-wrap tall"><canvas id="ch-week"></canvas></div>
+    </div>
+    <h2 style="margin-top:18px">Per hour <span class="muted" style="font-size:12px;font-weight:normal">— API-equivalent $ and quota percent per hour</span></h2>
+    <div style="display:flex;gap:6px;margin-bottom:10px">
+      <button data-size="1" style="width:auto">1h</button>
+      <button data-size="3" style="width:auto">3h</button>
+      <button data-size="24" style="width:auto">1d</button>
+    </div>
+    <div class="muted" style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12px;margin-bottom:4px">
+      <span id="burn-range"></span>
+      <span>pinch or ⌘/Ctrl + scroll to zoom · drag or swipe sideways to move · double-click to show all</span>
+    </div>
+    <div class="chart-wrap tall"><canvas id="ch-burn" style="cursor:grab;touch-action:pan-y"></canvas></div>
+    <div class="muted" id="burn-note" style="font-size:12px;margin-top:8px"></div>
+    <table id="burn-weeks" style="margin-top:10px"></table>
+  </section>
+
+  <section class="panel">
+    <h2>Hours by day</h2>
+    <div class="chart-wrap tall"><canvas id="ch-daily"></canvas></div>
+  </section>
+
+  <section class="grid-2">
+    <div class="panel">
+      <h2>By hour of day (scan TZ) <span class="muted" style="font-size:12px;font-weight:normal">— filtered</span>
+        <select id="hour-metric" style="width:auto;margin-left:8px;font-size:12px;font-weight:normal">
+          <option value="active">Active hours</option>
+          <option value="output">Output tokens</option>
+          <option value="cost">Est. cost (USD)</option>
+        </select>
+      </h2>
+      <div class="chart-wrap"><canvas id="ch-hour"></canvas></div>
+    </div>
+    <div class="panel">
+      <h2>By weekday <span class="muted" style="font-size:12px;font-weight:normal">— filtered</span></h2>
+      <div class="chart-wrap"><canvas id="ch-weekday"></canvas></div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Top projects (filtered)</h2>
+    <div class="chart-wrap tall"><canvas id="ch-projects"></canvas></div>
+  </section>
+
+  <section class="panel">
+    <h2>Projects detail (filtered, click headers to sort, click row to expand)</h2>
+    <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px;flex-wrap:wrap">
+      <label class="muted" style="font-size:11px;text-transform:uppercase;letter-spacing:.05em">Average basis</label>
+      <select id="avg-basis" style="width:auto;min-width:280px"></select>
+      <span class="muted" id="avg-basis-tip" style="font-size:12px;flex:1"></span>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px" id="proj-col-toggles"></div>
+    <div style="overflow:auto">
+      <table id="t-projects">
+        <thead><tr id="t-projects-head"></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="grid-2">
+    <div class="panel">
+      <h2>By model <span class="muted" style="font-size:12px;font-weight:normal">— filtered</span></h2>
+      <table id="t-model">
+        <thead><tr>
+          <th>Model</th><th class="num">Msgs</th><th class="num">Tokens</th><th class="num">Cost</th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <div class="panel">
+      <h2>Top skills <span class="muted" style="font-size:12px;font-weight:normal">— filtered</span></h2>
+      <table id="t-skill">
+        <thead><tr>
+          <th>Skill</th><th class="num">Msgs</th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="grid-2">
+    <div class="panel">
+      <h2>Top tools <span class="muted" style="font-size:12px;font-weight:normal">— filtered</span></h2>
+      <table id="t-tool">
+        <thead><tr><th>Tool</th><th class="num">Uses</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <div class="panel">
+      <h2>MCP servers <span class="muted" style="font-size:12px;font-weight:normal">— filtered</span></h2>
+      <table id="t-mcp">
+        <thead><tr><th>Server</th><th class="num">Tool calls</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="grid-2">
+    <div class="panel">
+      <h2>Content composition <span class="muted" style="font-size:12px;font-weight:normal">— filtered</span></h2>
+      <table id="t-content">
+        <thead><tr><th>Block type</th><th class="num">Count</th><th class="num">Share</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <div class="panel">
+      <h2>Stop reason <span class="muted" style="font-size:12px;font-weight:normal">— filtered</span></h2>
+      <table id="t-stop">
+        <thead><tr><th>Reason</th><th class="num">Count</th><th class="num">Share</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Session log (search &amp; explore)</h2>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px">
+      <input type="text" id="ses-filter" placeholder="Search title / project / session id…" style="flex:1;min-width:200px;width:auto;padding:6px 10px">
+      <label class="muted" style="font-size:11px;text-transform:uppercase">Show</label>
+      <select id="ses-limit" style="width:auto">
+        <option>50</option>
+        <option selected>100</option>
+        <option>300</option>
+        <option value="999999">All</option>
+      </select>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px" id="ses-col-toggles"></div>
+    <div style="overflow:auto;max-height:600px">
+      <table id="t-sessions">
+        <thead><tr id="t-sessions-head"></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <div class="muted" id="ses-summary" style="font-size:12px;margin-top:8px"></div>
+  </section>
+
+  <section class="panel">
+    <h2>Top git branches <span class="muted" style="font-size:12px;font-weight:normal">— filtered</span></h2>
+    <table id="t-branch">
+      <thead><tr>
+        <th>Branch</th>
+        <th class="num">Active</th>
+        <th class="num">Sessions</th>
+        <th class="num">Msgs</th>
+        <th class="num">Tokens</th>
+        <th class="num">Cost</th>
+      </tr></thead>
+      <tbody></tbody>
+    </table>
+  </section>
+
+</div><!-- /view-overview -->
+
+<div id="view-runs" class="view" hidden>
+  <section class="panel">
+    <h2>Runs <span class="muted" style="font-size:12px;font-weight:normal">— one run = a prompt of yours until the next one. Commands and skills are discovered from your transcripts, nothing is configured.</span></h2>
+    <div class="runs-controls">
+      <div class="field"><label>Group by</label>
+        <select id="runs-group">
+          <option value="trigger">What started the run (typed command, else first skill)</option>
+          <option value="skill">Any skill used inside the run (runs overlap)</option>
+        </select></div>
+      <div class="field"><label>Min runs for a row / chart</label><input type="number" id="runs-min" min="1" max="500"></div>
+      <div class="field"><label>Charts show top</label>
+        <select id="runs-top"><option>2</option><option>3</option><option>4</option><option>6</option><option>8</option></select></div>
+      <div class="field"><label>Min runs for a weekly point</label><input type="number" id="runs-minweek" min="1" max="50"></div>
+      <div class="field"><label class="col-toggle"><input type="checkbox" id="runs-plain"> Chart plain prompts too</label></div>
+    </div>
+    <div class="muted" id="runs-note" style="font-size:12px;margin-top:8px"></div>
+  </section>
+
+  <section class="row" id="runs-cards"></section>
+
+  <section class="panel">
+    <h2>How long you let it run <span class="muted" style="font-size:12px;font-weight:normal">— each dot is one run, log scale; click a row in the table to pin it first</span></h2>
+    <div class="legend">
+      <span><i style="background:#7c9eff"></i>run ended on its own</span>
+      <span><i class="hollow"></i>you interrupted it</span>
+      <span><i class="line" style="background:#5dd39e"></i>weekly median</span>
+      <span><i class="line" style="background:#a978ff"></i>weekly P90</span>
+    </div>
+    <div id="runs-trend" class="runs-grid"></div>
+  </section>
+
+  <section class="grid-2">
+    <div class="panel">
+      <h2>Agent hours by week <span class="muted" style="font-size:12px;font-weight:normal">— stacked by what started the run</span></h2>
+      <div class="chart-wrap tall"><canvas id="ch-runs-hours"></canvas></div>
+    </div>
+    <div class="panel">
+      <h2>Parallelism by week <span class="muted" style="font-size:12px;font-weight:normal" id="runs-par-note"></span></h2>
+      <label class="col-toggle" style="margin-bottom:8px" title="Count subagents as agents working. A main agent waiting on its own subagents is not counted on top of them."><input type="checkbox" id="runs-subagents"> Count subagents</label>
+      <div class="chart-wrap tall"><canvas id="ch-runs-par"></canvas></div>
+    </div>
+    <div class="panel" style="grid-column:1/-1">
+      <h2>When agents work together <span class="muted" style="font-size:12px;font-weight:normal" id="runs-heat-note"></span></h2>
+      <div id="runs-heat" class="heat"></div>
+    </div>
+  </section>
+
+  <section class="panel" id="runs-outcomes">
+    <h2>What landed <span class="muted" style="font-size:12px;font-weight:normal">— read from git; merges say the work was accepted, commits only that it was written</span></h2>
+    <div class="runs-controls" style="margin-bottom:10px">
+      <div class="field"><label>Count</label>
+        <select id="runs-outcome-metric">
+          <option value="landed">Merges: merged PRs + other merges</option>
+          <option value="prs">Merged PRs only</option>
+          <option value="commits">Commits</option>
+        </select></div>
+    </div>
+    <div id="runs-outcome-body">
+      <div class="row" id="runs-outcome-cards" style="margin-bottom:12px"></div>
+      <div class="grid-2">
+        <div><div class="chart-wrap tall"><canvas id="ch-runs-out-count"></canvas></div></div>
+        <div><div class="chart-wrap tall"><canvas id="ch-runs-out-rate"></canvas></div></div>
+      </div>
+    </div>
+    <div class="muted" id="runs-outcome-note" style="font-size:12px;margin-top:8px"></div>
+  </section>
+
+  <section class="panel">
+    <h2>Triggers <span class="muted" style="font-size:12px;font-weight:normal">— click a header to sort, a row to pin it in the charts</span></h2>
+    <div style="overflow:auto"><table id="t-runs"><thead><tr id="t-runs-head"></tr></thead><tbody></tbody></table></div>
+  </section>
+
+  <section class="panel">
+    <h2>How to read this</h2>
+    <ul class="muted" style="margin:0;padding-left:18px;font-size:12px;line-height:1.7">
+      <li><b>Duration</b> is active time: every gap between two events of a run is capped at the <code>--gap</code> threshold, so sleep, permission waits and left-open sessions do not inflate it. The wait between a Bash call and its result counts up to 2 hours, since that is the command running.</li>
+      <li><b>Median / P90 / P99</b>: half / nine in ten / ninety-nine in a hundred runs are shorter. Watch P90 and the weekly lines, not the median: long runs live in the tail.</li>
+      <li><b>Interrupts</b> are the "[Request interrupted by user]" markers inside a run. Stepping in when you see a problem is a choice about where your attention goes, not a score to minimise; compare it with how long runs last between interruptions.</li>
+      <li><b>runner</b> = at least 5 runs and at least 30% of them over 10 minutes. <b>new</b> = first seen in the last 14 days of the data.</li>
+      <li>A run ends at your next prompt, so one long piece of work you steered with "continue" shows up as several runs. Subagent work is part of its parent's run.</li>
+    </ul>
+  </section>
+</div><!-- /view-runs -->
+
+</main>
+
+<script>
+/*__CC_SCRIPTS__*/</script>
+</body>
+</html>

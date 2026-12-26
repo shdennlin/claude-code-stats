@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
-const html = fs.readFileSync(path.join(__dirname, '../templates/report.html'), 'utf8');
+const html = require('./ui_harness.cjs').html();
 const script = html.match(/<script>\s*([\s\S]*?)<\/script>/)[1].replace(/\ninit\(\);\s*$/, '');
 const tokens = input => ({input, output:0, cache_create_5m:0, cache_create_1h:0, cache_read:0, iterations:1});
 const row = (date, cost) => ({date, project:'P', file:'p/session.jsonl', session_id:'session',
