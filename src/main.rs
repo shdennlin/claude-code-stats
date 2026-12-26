@@ -20,13 +20,21 @@ mod payload;
 mod quota;
 mod reconcile;
 mod scan;
+mod schedule;
 use scan::Transcript;
 
 const REPORT_HTML_TEMPLATE: &str = include_str!(concat!(env!("OUT_DIR"), "/report.html"));
 
 #[derive(Parser, Debug)]
-#[command(name = "cc-stats", about = "Claude Code usage analytics")]
+#[command(
+    name = "cc-stats",
+    about = "Claude Code usage analytics",
+    args_conflicts_with_subcommands = true
+)]
 struct Args {
+    #[command(subcommand)]
+    command: Option<schedule::Cmd>,
+
     /// Path to Claude projects dir (e.g. a rsync backup of ~/.claude/projects)
     #[arg(long, visible_alias = "source", default_value = "~/.claude/projects")]
     dir: String,
@@ -2526,6 +2534,9 @@ fn quota_only() -> Result<()> {
 
 fn run() -> Result<()> {
     let args = Args::parse();
+    if let Some(command) = args.command {
+        return schedule::run(command);
+    }
     let parsed_tz = parse_tz(&args.tz).context("--tz parse")?;
     TZ.set(parsed_tz).expect("TZ init");
     let merges = parse_merges(&args.merge);

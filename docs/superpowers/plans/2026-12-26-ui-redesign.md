@@ -419,10 +419,10 @@ by_branch[].project、runs[].dur_source、runs_git.prs_by_subject_only、quota.f
 
 **Produces:** `cc-stats schedule install [--every-hours N=1] [--report-daily HH:MM] -- <report 參數>`、`schedule uninstall`、`schedule status`。
 
-- [ ] 兩個 LaunchAgent：每 N 小時 `--quota-only`；每天產生報表。plist 保存使用者給的 report 參數（`--dir`、`--merge`、`--tz`、`--gap`、`--days`、`--git-author`、`--out` 等），用執行檔與輸出的絕對路徑，XML 跳脫。
-- [ ] 重複 install 覆蓋不重複；uninstall 只移除自己的兩個 label。
-- [ ] `CC_STATS_LAUNCHCTL` 可換假指令、平台可注入（讓 Linux CI 也能測 plist）；非 macOS 印 cron 行、不寫檔。
-- [ ] README 說明安裝／移除，以及 macOS 隱私保護可能讓排程讀不到 Documents／Desktop 下的 repo（畫面的 git 覆蓋率會下降）。本機不得安裝。Commit。
+- [x] 兩個 LaunchAgent：每 N 小時 `--quota-only`；每天產生報表。plist 保存使用者給的 report 參數（`--dir`、`--merge`、`--tz`、`--gap`、`--days`、`--git-author`、`--out` 等），用執行檔與輸出的絕對路徑，XML 跳脫。
+- [x] 重複 install 覆蓋不重複；uninstall 只移除自己的兩個 label。
+- [x] `CC_STATS_LAUNCHCTL` 可換假指令、平台可注入（讓 Linux CI 也能測 plist）；非 macOS 印 cron 行、不寫檔。
+- [x] README 說明安裝／移除，以及 macOS 隱私保護可能讓排程讀不到 Documents／Desktop 下的 repo（畫面的 git 覆蓋率會下降）。本機不得安裝。Commit。
 
 ### Task 16: 夏令時間
 
@@ -544,5 +544,6 @@ CC.select.burn.* / CC.select.runs.*   // 現有函式搬入；weekEta 移除
 - D9（Task 8）：`agent_activity.intervals` 只在單一執行緒內合併、跨執行緒不合併，長度加總才等於 agent 時數。
 - D10（Task 14）：`forecast` 多一個 `at_reset`；`low`／`high` 是到重置時讀數的 25／75 百分位。
 - D11（Task 14）：既有測試 `test_missing_sources_still_builds` 原本要求印 stderr 警告，依本 Task「來源檔不存在不印警告」改為不印，報表內的 notes 保留。
+- D12（Task 15）：每日報表的 LaunchAgent 只在給了 `--report-daily` 時安裝（額度讀取那個一定裝）；重新 install 沒給就移除舊的。用 `launchctl load/unload`，不需要查 uid。
 - D3（Task 1）：`--merge` 只有 `PATTERN=LABEL` 明寫的 label 保留；裸 pattern 是真實路徑的一部分，照樣換代號。
 - D2（Task 1）：不在內建清單的非 MCP 工具名換成 `tool-NN`；清單採白名單，新的內建工具會暫時顯示代號。

@@ -94,6 +94,16 @@ cc-stats --default-window-days 30         # HTML viewer's initial date window
 
 The HTML viewer also supports merge rules interactively (no rerun needed) — useful for anonymizing screenshots or grouping sub-paths on the fly.
 
+### Keep it up to date
+
+```bash
+cc-stats schedule install --report-daily 07:00 -- --out ~/cc-stats-report
+cc-stats schedule status
+cc-stats schedule uninstall
+```
+
+On macOS this writes two LaunchAgents: one reads the quota sources every hour (`--every-hours N`), the other writes the report daily with the options after `--`. On other systems `install` prints the cron lines instead and writes nothing. macOS privacy protection can keep a scheduled job out of repositories under Documents or Desktop, which lowers the report's git coverage; messages land in `~/.local/share/cc-stats/schedule.log`.
+
 ## Output (`./out/`)
 
 | File | Contents |
