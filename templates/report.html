@@ -1780,6 +1780,94 @@ function gridOpts() {
   };
 }
 
+// ---------- burn rate ----------
+// Dollars come from session_days (scan-TZ hours); quota percentages from DATA.quota increments {t, pct, norm, gapped}.
+// A gapped increment followed more than 2h of silence: it counts in totals but is never placed in time.
+
+// [epoch s of the hour's start, dollars] for every hour that has cost
+function costHours(rows) {
+  const off = tzOffsetSec(), out = [];
+  for (const r of rows) {
+    const midnight = Date.parse(r.date + 'T00:00:00Z') / 1000 - off;
+    (r.by_hour_cost || []).forEach((v, i) => { if (v) out.push([midnight + i * 3600, v]); });
+  }
+  return out;
+}
+const quotaSeries = (quota, window) => (quota && quota.series[window]) || [];
+
+// Per bucket: dollars per hour and quota percent per hour (null = no sample to say anything with).
+function burnBuckets(rows, quota, sizeH, fromDate, toDate, normalized, now = Infinity) {
+  const off = tzOffsetSec(), size = sizeH * 3600;
+  const first = Date.parse(fromDate + 'T00:00:00Z') / 1000 - off;
+  const end = Math.min(Date.parse(toDate + 'T00:00:00Z') / 1000 - off + 86400, now);
+  const out = [];
+  for (let start = first; start < end; start += size) {
+    out.push({start, costTotal: 0, h5: null, week: null, fable: null});
+  }
+  const bucketOf = t => (t >= first && t < end) ? out[Math.floor((t - first) / size)] : undefined;
+  for (const [t, usd] of costHours(rows)) {
+    const b = bucketOf(t);
+    if (b) b.costTotal += usd;
+  }
+  for (const [key, window] of [['h5', '5h'], ['week', 'week'], ['fable', 'fable']]) {
+    for (const i of quotaSeries(quota, window)) {
+      const b = !i.gapped && bucketOf(i.t);
+      if (b) b[key] = (b[key] || 0) + (normalized ? i.norm : i.pct);
+    }
+  }
+  for (const b of out) {
+    // the bucket still running has only its elapsed part; a floor keeps its first minutes from exploding
+    const hours = Math.max(0.25, Math.min(size, now - b.start) / 3600);
+    b.cost = b.costTotal / hours;
+    for (const key of ['h5', 'week', 'fable']) if (b[key] !== null) b[key] /= hours;
+  }
+  return out;
+}
+
+// Totals of the last spanH hours against the spanH hours before them.
+function burnChange(rows, quota, spanH, now, normalized) {
+  const span = spanH * 3600, mid = now - span, start = mid - span;
+  const change = (cur, prev) => ({now: cur, prev, pct: (cur !== null && prev) ? (cur / prev - 1) * 100 : null});
+  const hours = costHours(rows);
+  const cost = (a, b) => hours.reduce((sum, [t, usd]) => {
+    const stop = Math.min(t + 3600, now);   // the hour in progress was all spent before now
+    const overlap = Math.min(stop, b) - Math.max(t, a);
+    return overlap > 0 ? sum + usd * overlap / (stop - t) : sum;
+  }, 0);
+  const pct = (window, a, b) => {
+    const hit = quotaSeries(quota, window).filter(i => !i.gapped && i.t > a && i.t <= b);
+    return hit.length ? hit.reduce((sum, i) => sum + (normalized ? i.norm : i.pct), 0) : null;
+  };
+  const of = window => change(pct(window, mid, now), pct(window, start, mid));
+  return {cost: change(cost(mid, now), cost(start, mid)), h5: of('5h'), week: of('week'), fable: of('fable')};
+}
+
+// Everything burned since the last scheduled weekly reset, including what an extra reset wiped from the dashboard.
+function weekTotal(quota, window, now, normalized) {
+  const series = quotaSeries(quota, window);
+  if (!series.length) return null;
+  const scheduled = quota.resets.filter(r => r.kind === 'scheduled' && r.t <= now).map(r => r.t);
+  const since = scheduled.length ? Math.max(...scheduled) : now - 7 * 86400;
+  return series.filter(i => i.t >= since && i.t <= now)
+    .reduce((sum, i) => sum + (normalized ? i.norm : i.pct), 0);
+}
+
+// What 100% of a window is worth in API-equivalent dollars, promo removed. `rows` must cover all projects.
+function quotaValue(rows, quota, window) {
+  const sampled = new Set();
+  let pctSeen = 0;
+  const off = tzOffsetSec();
+  const hourOf = t => Math.floor((t + off) / 3600) * 3600 - off;
+  for (const i of quotaSeries(quota, window)) {
+    if (i.gapped) continue;
+    sampled.add(hourOf(i.t));
+    pctSeen += i.norm;
+  }
+  if (pctSeen < 50) return null;   // integer percentages: less than this is mostly rounding
+  const usd = costHours(rows).reduce((sum, [t, v]) => sampled.has(t) ? sum + v : sum, 0);
+  return {usd: 100 * usd / pctSeen, pctSeen};
+}
+
 function renderDaily(f) {
   makeChart('ch-daily', {
     data:{

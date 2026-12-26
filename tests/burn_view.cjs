@@ -1,0 +1,68 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const path = require('node:path');
+const html = fs.readFileSync(path.join(__dirname, '../templates/report.html'), 'utf8');
+const script = html.match(/<script>\s*([\s\S]*?)<\/script>/)[1].replace(/\ninit\(\);\s*$/, '');
+const data = {summary: {earliest:'2026-10-01', latest:'2026-10-02', tz_offset:'+08:00'},
+  sessions: [], session_days: [], projects: [], daily: []};
+const context = vm.createContext({console});
+vm.runInContext(script.replace('/*__CC_STATS_DATA__*/null', JSON.stringify(data)) +
+  '\nglobalThis.api={burnBuckets, burnChange, weekTotal, quotaValue};', context);
+const {burnBuckets, burnChange, weekTotal, quotaValue} = context.api;
+// results come from another realm: compare them as plain JSON
+const same = (a, b, m) => assert.deepEqual(JSON.parse(JSON.stringify(a)), b, m);
+
+const at = iso => Date.parse(iso) / 1000;
+const local = hm => at(`2026-10-01T${hm}:00+08:00`);
+const row = (date, hours) => ({date, by_hour_cost: Array.from({length:24}, (_, i) => hours[i] || 0)});
+const inc = (t, pct, norm = pct, gapped = false) => ({t, pct, norm, gapped});
+const quota = (series, resets = []) => ({series, resets, promos: [], notes: []});
+
+// ---- buckets ----
+const rows = [row('2026-10-01', {1: 3, 4: 6, 5: 3})];
+let q = quota({week: [inc(local('01:00'), 0), inc(local('04:00'), 2, 4), inc(local('07:00'), 9, 9, true)]});
+let b = burnBuckets(rows, q, 3, '2026-10-01', '2026-10-01', false);
+assert.equal(b.length, 8, 'one local day in 3h buckets');
+same(b.slice(0, 3).map(x => x.start), [local('00:00'), local('03:00'), local('06:00')], 'aligned to local midnight');
+same(b.slice(0, 2).map(x => [x.costTotal, x.cost]), [[3, 1], [9, 3]], 'dollars per hour and total');
+same(b.slice(0, 3).map(x => x.week), [0, 2 / 3, null], 'zero is data, a gapped sample is not');
+assert.equal(b[0].h5, null);
+assert.equal(burnBuckets(rows, q, 3, '2026-10-01', '2026-10-01', true)[1].week, 4 / 3, 'normalized uses norm');
+assert.equal(burnBuckets(rows, null, 3, '2026-10-01', '2026-10-01', false)[0].week, null, 'works without quota');
+
+// the running bucket divides by the time elapsed, never by less than 15 minutes, and the future is not drawn
+b = burnBuckets(rows, q, 3, '2026-10-01', '2026-10-01', false, local('04:30'));
+assert.equal(b.length, 2);
+assert.equal(b[1].cost, 4, "cost stamped after `now` is not counted");
+b = burnBuckets([row('2026-10-01', {3: 1})], null, 3, '2026-10-01', '2026-10-01', false, local('03:01'));
+assert.equal(b[1].cost, 4);
+
+// ---- change ----
+const two = [row('2026-10-01', {0: 10}), row('2026-10-02', {0: 15})];
+q = quota({week: [inc(local('00:30'), 10), inc(local('00:30') + 86400, 15), inc(local('01:00') + 86400, 50, 50, true)]});
+const now = at('2026-10-03T00:00:00+08:00');
+let c = burnChange(two, q, 24, now, false);
+same(c.cost, {now: 15, prev: 10, pct: 50});
+same(c.week, {now: 15, prev: 10, pct: 50});
+assert.equal(c.h5.pct, null, 'missing series');
+c = burnChange([row('2026-10-02', {0: 15})], q, 24, now, false);
+assert.equal(c.cost.pct, null, 'nothing to compare against');
+// the hour in progress is all spent by now: it must not be prorated against a full hour
+c = burnChange([row('2026-10-02', {0: 8})], null, 24, at('2026-10-02T00:30:00+08:00'), false);
+assert.equal(c.cost.now, 8);
+
+// ---- week total: everything since the last scheduled reset, including what later resets erased ----
+q = quota({week: [inc(local('01:00'), 90), inc(local('02:00'), 4, 8), inc(local('05:00'), 80, 80, true), inc(local('06:00'), 30)]},
+  [{t: local('02:00'), kind: 'scheduled'}, {t: local('04:00'), kind: 'extra'}]);
+assert.equal(weekTotal(q, 'week', local('07:00'), false), 114);
+assert.equal(weekTotal(q, 'week', local('07:00'), true), 118);
+assert.equal(weekTotal(q, 'fable', local('07:00'), false), null);
+
+// ---- estimated window size ----
+q = quota({week: [inc(local('01:10'), 40), inc(local('02:10'), 40), inc(local('03:10'), 100, 100, true)]});
+same(quotaValue([row('2026-10-01', {1: 46, 2: 50, 3: 500})], q, 'week'), {usd: 120, pctSeen: 80});
+assert.equal(quotaValue(rows, quota({week: [inc(local('01:10'), 49)]}), 'week'), null, 'too little to extrapolate from');
+assert.equal(quotaValue(rows, null, 'week'), null);
+
+console.log('Burn view: buckets, rate of change, week totals and window estimate behave.');
