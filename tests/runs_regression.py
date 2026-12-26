@@ -185,7 +185,7 @@ class RunsRegression(unittest.TestCase):
         self.assertNotIn('goal', names)
 
     def test_the_viewer_recomputes_the_same_numbers_as_data_json(self):
-        r = subprocess.run(['node', str(ROOT / 'tests/runs_view.cjs'), str(self.data_path)], capture_output=True, text=True)
+        r = subprocess.run(['node', str(ROOT / 'tests/select_runs.cjs'), str(self.data_path)], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 

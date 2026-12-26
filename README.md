@@ -23,11 +23,26 @@ cc-stats --open
 
 That generates a single `out/report.html` from `~/.claude/projects/*.jsonl` and opens it. **The HTML is self-contained** (data embedded) — save it, share it, email it, no server needed.
 
-> 💡 The HTML viewer is much richer than any static screenshot can convey: live filters, click-to-drill-down, sortable columns, persistent localStorage state, project merge rules, TZ toggle, average basis dropdown, search. Open it locally and explore.
+## The report
+
+`report.html` is one file that works offline: nothing is loaded from the network. It needs a browser with `DecompressionStream` (Chrome / Edge 80+, Firefox 113+, Safari 16.4+).
+
+| Tab (key) | Answers |
+|---|---|
+| Overview (1) | Will the week hit its limit, and how does this period compare with the one before? |
+| Timeline (2) | What happened when: cost, tokens, active hours, agent hours, parallelism, quota and merges on one shared time axis |
+| Rhythm (3) | Which weekdays and hours do you work, and a calendar of every day |
+| Breakdown (4) | Where money and time go, by project, model, skill, plugin, tool, MCP server, branch, content or stop reason |
+| Runs & outcomes (5) | How long you let the agent run, and what landed in git |
+| Sessions (6) | Find one session |
+
+One filter bar (dates, comparison, projects) applies to every tab; ⚙ holds the display time zone, merge and omit rules and JSON export. The tab and date window are kept in the URL, without project names.
+
+Two kinds of time are kept apart. **Active (attention) time** counts gaps up to `--gap` between messages, including your reading and typing. **Agent time** counts when agents were working, from Claude Code's turn records.
 
 ## 🌐 Live demo (preview without installing)
 
-If you want to peek before installing: **[shdennlin.github.io/claude-code-stats](https://shdennlin.github.io/claude-code-stats/)** — anonymized dataset from my own usage. Same UI, same interactivity, just not your data.
+If you want to peek before installing: **[shdennlin.github.io/claude-code-stats](https://shdennlin.github.io/claude-code-stats/)** — anonymized dataset from my own usage. Just not your data. The demo and the screenshots below show the previous layout.
 
 ![Overview](docs/screenshots/01-overview.png)
 
@@ -116,10 +131,10 @@ On macOS this writes two LaunchAgents: one reads the quota sources every hour (`
 ## Burn rate
 
 The Overview tab starts with the weekly curve: quota burned since each reset, this week against the past five, with
-a safe-pace line and the time the meter would reach 100% at the last 24 hours' pace. Below it is how fast you are
-spending: API-equivalent dollars per hour from your transcripts, and
-quota percent per hour for the 5-hour, weekly and Fable weekly windows, in 1h / 3h / 1d slots with reset markers: a solid line for the weekly reset, dashed ones for the
-others. Pinch or ⌘/Ctrl + scroll zooms, dragging moves, double-click shows everything again.
+a safe-pace line and the forecast for this week. Below it are burn figures: the last 24 hours and 7 days against the
+ones before, what 100% of a window is worth in API-equivalent dollars, and a table of past weeks. The Timeline tab
+draws quota percent per hour for the 5-hour, weekly and Fable weekly windows with reset markers: a solid line for the
+weekly reset, dashed or dotted ones for the others.
 
 Quota percentages are read (never written) from two places:
 
@@ -249,12 +264,15 @@ that began before the selected dates still contributes usage within them.
 Active intervals are split at hour and calendar-day boundaries. Costs divided
 by days use the number of calendar days in the selected window.
 
-`make test` runs the Rust pricing tests, Python CLI regressions, and Node report
-filter regressions; Python 3 and Node are required for the latter two.
+`make test` runs the Rust unit tests, Python CLI regressions, and Node tests of the
+viewer's selectors and state; Python 3 and Node 22+ are required for the latter two.
+`node scripts/browser_check.mjs <report.html> --out <dir> --eval scripts/ui_smoke.js`
+clicks through a generated report in headless Chrome.
 
 ## Performance
 
-Scanning all ~2k sessions / 280k messages on M-series MacBook: ~4s.
+Scanning 12 GB of transcripts (about 6,600 sessions, 1.8M events) on a 12-core Mac takes about 10 s; files are
+parsed on every core (`CC_STATS_THREADS` overrides).
 
 ## Layout
 
@@ -277,4 +295,4 @@ Scanning all ~2k sessions / 280k messages on M-series MacBook: ~4s.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE). The report bundles third-party libraries: see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

@@ -14,6 +14,7 @@ assert.equal(g.cells[0][9], 3600);
 assert.equal(g.cells[0][11], 1800);
 assert.equal(g.byHour[9], 2 * 3600 / 14, 'per day of the range');
 assert.equal(R.grid(d, F, 'cost').byWeekday[0], 3);
+assert.ok(Math.abs(R.grid(d, F, 'output').byWeekday[0] - 30) < 1e-9);
 const calendar = R.calendar(d, CC.filters.make(d, { from: '2026-10-12', to: '2026-10-12' }), 'active');
 assert.equal(calendar.length, 21, 'every day of the data, whatever the date filter says');
 same(calendar.filter(c => c.v).map(c => [c.date, c.v]), [['2026-10-05', 7200], ['2026-10-12', 14400]]);

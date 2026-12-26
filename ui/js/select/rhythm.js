@@ -20,7 +20,7 @@
       // agent-seconds per hour; divided by 3600 below it is the number working at once
       for (const r of T().within(data.agent_activity, F)) r.intervals.forEach(i => spread(r.date, i));
     } else {
-      const column = metric === 'cost' ? 'by_hour_cost' : 'by_hour_tokens';
+      const column = { cost: 'by_hour_cost', output: 'by_hour_output' }[metric] || 'by_hour_tokens';
       for (const r of T().rows(data, F)) (r[column] || []).forEach((v, h) => { at(r.date)[h] += v; });
     }
     return out;

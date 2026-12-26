@@ -118,7 +118,51 @@
       return last && last.reset > now ? { level: last.level, reset: last.reset } : null;
     }
 
-    return { costHours, covered, estimate, quotaValue, quotaWeeks, weekCurves, weekTotal, reading };
+    // Per bucket: dollars per hour and quota percent per hour (null = no sample to say anything with).
+    function burnBuckets(rows, quota, sizeH, fromDate, toDate, normalized, now = Infinity) {
+      const size = sizeH * 3600;
+      const first = midnight(fromDate), end = Math.min(midnight(toDate) + 86400, now);
+      const out = [];
+      for (let start = first; start < end; start += size) out.push({ start, costTotal: 0, h5: null, week: null, fable: null });
+      const bucketOf = t => (t >= first && t < end ? out[Math.floor((t - first) / size)] : undefined);
+      for (const [t, usd] of costHours(rows)) {
+        const b = bucketOf(t);
+        if (b) b.costTotal += usd;
+      }
+      for (const [key, window] of [['h5', '5h'], ['week', 'week'], ['fable', 'fable']]) {
+        for (const i of seriesOf(quota, window)) {
+          const b = !i.gapped && bucketOf(i.t);
+          if (b) b[key] = (b[key] || 0) + (normalized ? i.norm : i.pct);
+        }
+      }
+      for (const b of out) {
+        // the bucket still running has only its elapsed part; a floor keeps its first minutes from exploding
+        const hours = Math.max(0.25, Math.min(size, now - b.start) / 3600);
+        b.cost = b.costTotal / hours;
+        for (const key of ['h5', 'week', 'fable']) if (b[key] !== null) b[key] /= hours;
+      }
+      return out;
+    }
+
+    // Totals of the last spanH hours against the spanH hours before them.
+    function burnChange(rows, quota, spanH, now, normalized) {
+      const span = spanH * 3600, mid = now - span, start = mid - span;
+      const change = (cur, prev) => ({ now: cur, prev, pct: cur !== null && prev ? (cur / prev - 1) * 100 : null });
+      const hours = costHours(rows);
+      const cost = (a, b) => hours.reduce((sum, [t, usd]) => {
+        const stop = Math.min(t + 3600, now); // the hour in progress was all spent before now
+        const overlap = Math.min(stop, b) - Math.max(t, a);
+        return overlap > 0 ? sum + usd * overlap / (stop - t) : sum;
+      }, 0);
+      const pct = (window, a, b) => {
+        const hit = seriesOf(quota, window).filter(i => !i.gapped && i.t > a && i.t <= b);
+        return hit.length ? hit.reduce((s, i) => s + (normalized ? i.norm : i.pct), 0) : null;
+      };
+      const of = window => change(pct(window, mid, now), pct(window, start, mid));
+      return { cost: change(cost(mid, now), cost(start, mid)), h5: of('5h'), week: of('week'), fable: of('fable') };
+    }
+
+    return { costHours, covered, estimate, quotaValue, quotaWeeks, weekCurves, weekTotal, reading, burnBuckets, burnChange, midnight };
   }
 
   CC.select.burn = { make, WEEK_SEC };

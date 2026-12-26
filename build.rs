@@ -26,6 +26,8 @@ fn main() {
                 );
             }
             scripts.push_str(&text);
+            // minified files may end without a semicolon
+            scripts.push_str("\n;\n");
         }
     }
     // Scripts last: the vendored and data-bearing text must not be searched for the other marker.

@@ -460,10 +460,10 @@ CC.select.burn.* / CC.select.runs.*   // 現有函式搬入；weekEta 移除
 
 **Produces:** `CC.ui.Chart({option, height, onEvent})`（重用 instance、ResizeObserver、隱藏時延後繪製、卸載 dispose）；`CC.charts.color(metric)`。
 
-- [ ] `npm view <pkg> version` → `npm pack <pkg>@<v>` 到 repo 外的新空目錄，只取 min／UMD 檔與 LICENSE／NOTICE，不執行套件內任何程式。ECharts 取 `dist/echarts.min.js`；htm 先列出內容找 Preact standalone UMD 與全域名稱，沒有就分別取 `preact`、`preact/hooks`、`htm`。版本與 sha256 寫 `VERSION`。
-- [ ] 授權：`THIRD_PARTY_NOTICES.md`（含 ECharts 帶的 zrender）；`build.rs` 在 HTML 寫授權註解；release tarball 附上。授權類型以套件內的檔案為準。
-- [ ] 用 Context7 查多 grid 共用軸、`axisPointer.link`、`dataZoom`、熱圖、calendar、事件、tooltip 跳脫後再寫。
-- [ ] 測試：`ui/vendor` 的檔案可在 harness 載入。（「產物內沒有外部資源」的測試在 Task 26。）Commit。
+- [x] `npm view <pkg> version` → `npm pack <pkg>@<v>` 到 repo 外的新空目錄，只取 min／UMD 檔與 LICENSE／NOTICE，不執行套件內任何程式。ECharts 取 `dist/echarts.min.js`；htm 先列出內容找 Preact standalone UMD 與全域名稱，沒有就分別取 `preact`、`preact/hooks`、`htm`。版本與 sha256 寫 `VERSION`。
+- [x] 授權：`THIRD_PARTY_NOTICES.md`（含 ECharts 帶的 zrender）；`build.rs` 在 HTML 寫授權註解；release tarball 附上。授權類型以套件內的檔案為準。
+- [x] 用 Context7 查多 grid 共用軸、`axisPointer.link`、`dataZoom`、熱圖、calendar、事件、tooltip 跳脫後再寫。
+- [x] 測試：`ui/vendor` 的檔案可在 harness 載入。（「產物內沒有外部資源」的測試在 Task 26。）Commit。
 
 ### Task 19: 外殼與全域篩選
 
@@ -471,29 +471,29 @@ CC.select.burn.* / CC.select.runs.*   // 現有函式搬入；weekEta 移除
 
 **Produces:** `CC.app.register(name, View)`（只掛載目前分頁）；`CC.state.{get,set,subscribe}`。
 
-- [ ] URL hash 與儲存的是 preset 名稱（`this_week`…），載入時重新計算日期；只有自訂區間才存日期。hash 不放專案名。
-- [ ] 測試：往返；超出資料範圍夾回；隔週重開 `this_week` 是新的一週；舊 merge／omit 規則可讀；壞掉或不可用的 localStorage 不壞頁面。
-- [ ] sticky 列、6 分頁、專案下拉、⚙ 抽屜、空狀態、頁首資料資訊與過期標示、鍵盤 1–6／Esc。舊畫面暫掛在分頁下，之後逐一替換。Commit。
+- [x] URL hash 與儲存的是 preset 名稱（`this_week`…），載入時重新計算日期；只有自訂區間才存日期。hash 不放專案名。
+- [x] 測試：往返；超出資料範圍夾回；隔週重開 `this_week` 是新的一週；舊 merge／omit 規則可讀；壞掉或不可用的 localStorage 不壞頁面。
+- [x] sticky 列、6 分頁、專案下拉、⚙ 抽屜、空狀態、頁首資料資訊與過期標示、鍵盤 1–6／Esc。舊畫面暫掛在分頁下，之後逐一替換。Commit。
 
 ### Task 20: 總覽頁
-- [ ] §2.1：5 張 KPI（值、前期變化、走勢線）、週曲線、`quota.forecast`、「現在」欄、小字列指標、變化最大項目、未計價橫幅、未歸屬花費。
-- [ ] 沒有額度資料時改畫本週累積花費 vs 前幾週。兩種情況都做瀏覽器檢查。Commit。
+- [x] §2.1：5 張 KPI（值、前期變化、走勢線）、週曲線、`quota.forecast`、「現在」欄、小字列指標、變化最大項目、未計價橫幅、未歸屬花費。
+- [x] 沒有額度資料時改畫本週累積花費 vs 前幾週。兩種情況都做瀏覽器檢查。Commit。
 
 ### Task 21: 時間軸頁
-- [ ] §2.2：軌道（含 `agent_activity` 堆疊）、前期虛線疊圖、自動粒度（≤3 天 1h、≤14 天 3h、≤180 天 1d、更長 1w，縮放後重算）、重置標記（固定＝紅實線、額外＝青虛線、Fable＝橘點線）、加倍期間底色、「那一天」側欄、套用為全域篩選、額度軌道標「account-wide」。
-- [ ] 瀏覽器檢查：十字線貫穿、同一 x 同一時刻、縮放拖動、關閉軌道後重排。Commit。
+- [x] §2.2：軌道（含 `agent_activity` 堆疊）、前期虛線疊圖、自動粒度（≤3 天 1h、≤14 天 3h、≤180 天 1d、更長 1w，縮放後重算）、重置標記（固定＝紅實線、額外＝青虛線、Fable＝橘點線）、加倍期間底色、「那一天」側欄、套用為全域篩選、額度軌道標「account-wide」。
+- [x] 瀏覽器檢查：十字線貫穿、同一 x 同一時刻、縮放拖動、關閉軌道後重排。Commit。
 
 ### Task 22: 作息頁
-- [ ] §2.3；格子 tooltip 顯示平均與樣本週數；日曆點擊設定日期。Commit。
+- [x] §2.3；格子 tooltip 顯示平均與樣本週數；日曆點擊設定日期。Commit。
 
 ### Task 23: 組成頁
-- [ ] §2.4：九維度、四指標、排行、2–4 項並排趨勢、明細、收合表格（欄位開關、排序、欄寬、展開明細、avg basis）。每個維度在瀏覽器至少點一次。Commit。
+- [x] §2.4：九維度、四指標、排行、2–4 項並排趨勢、明細、收合表格（欄位開關、排序、欄寬、展開明細、avg basis）。每個維度在瀏覽器至少點一次。Commit。
 
 ### Task 24: 執行與成果頁
-- [ ] §2.5；圖改 ECharts；`tests/runs_view.cjs` 改斷言 option 資料並保留原意義；顯示 `dur_source` 與 `prs_by_subject_only` 註記。Commit。
+- [x] §2.5；圖改 ECharts；`tests/runs_view.cjs` 改斷言 option 資料並保留原意義；顯示 `dur_source` 與 `prs_by_subject_only` 註記。Commit。
 
 ### Task 25: Sessions 頁
-- [ ] 搜尋、欄位、排序、分頁、由他頁帶入條件。Commit。
+- [x] 搜尋、欄位、排序、分頁、由他頁帶入條件。Commit。
 
 ### Task 26: 清理與功能核對
 - [ ] 刪除 Chart.js 與舊畫面程式、`weekEta` 測試。
@@ -546,5 +546,9 @@ CC.select.burn.* / CC.select.runs.*   // 現有函式搬入；weekEta 移除
 - D11（Task 14）：既有測試 `test_missing_sources_still_builds` 原本要求印 stderr 警告，依本 Task「來源檔不存在不印警告」改為不印，報表內的 notes 保留。
 - D12（Task 15）：每日報表的 LaunchAgent 只在給了 `--report-daily` 時安裝（額度讀取那個一定裝）；重新 install 沒給就移除舊的。用 `launchctl load/unload`，不需要查 uid。
 - D13（Task 16）：`summary.tz_offsets` 是 `[[起始 unix 秒, offset 秒]]` 的變化點清單（比「各日期」精確且短）。夏令結束時重複的那一小時，`activity` 的牆上分鐘會重疊並合併（一年一次，最多少 1 小時顯示）。順便修 `--tz -05:00` 被 clap 當旗標的既有問題。
+- D14（Task 17）：`CC.select.runs` 在移除舊畫面前一併完成。
+- D15（Task 19）：不把舊畫面掛在新外殼下（要另寫用完即丟的膠水層），直接移除；`report_dates`／`runs_view`／`burn_view` 三個舊測試的斷言移植到 `select_export`／`select_runs`／`select_burn`。Task 19–25 合成一個 commit，中間狀態無法單獨建置。
+- D16（Task 18）：`htm` 自帶 standalone，依同意條件沒有下載 `preact`。Preact 與 zrender 的授權全文不在已下載的兩個套件裡，`THIRD_PARTY_NOTICES.md` 只列名稱、類型與上游連結；**發版前需補全文**。
+- D17（Task 22）：作息頁多一個 Output tokens 指標，對應舊版「by hour of day」的三種指標。
 - D3（Task 1）：`--merge` 只有 `PATTERN=LABEL` 明寫的 label 保留；裸 pattern 是真實路徑的一部分，照樣換代號。
 - D2（Task 1）：不在內建清單的非 MCP 工具名換成 `tool-NN`；清單採白名單，新的內建工具會暫時顯示代號。
