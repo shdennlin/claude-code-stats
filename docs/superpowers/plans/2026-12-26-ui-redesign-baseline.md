@@ -124,3 +124,16 @@
 | run 時數、sub-agent 時數、花費 | 不變 |
 
 原因：舊版只要同 session 的子 agent 在跑就扣掉主 agent 的時間，背景子 agent 期間主 agent 其實也在工作。現在只扣「`Agent`／`Task`／`Workflow` 呼叫到結果之間、且子 agent 有紀錄」的部分。
+
+### Task 9：PR／merge 歸屬看分支 commit 作者
+
+| 指標（含 git，33 個 repo） | 改前 | 改後 |
+|---|---|---|
+| merged PR | 593 | 584（−1.52%） |
+| 其他 merge | 648 | 647（−0.15%） |
+| 有變動的週（共 52） | — | PR 5 週、其他 merge 1 週，單週最多 −3 |
+| commits | — | 不變 |
+| `prs_by_subject_only` | — | 584 中 5 個 |
+| 掃描 wall time（含 git） | 12.8–13.8 s | 9.9–11.2 s |
+
+原因：舊版看 merge commit 的作者，我按下合併的別人分支也算自己的。時間縮短是因為多個 repo 改成平行讀取。

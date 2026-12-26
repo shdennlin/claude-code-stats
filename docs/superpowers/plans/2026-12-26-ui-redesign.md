@@ -365,10 +365,10 @@ by_branch[].project、runs[].dur_source、runs_git.prs_by_subject_only、quota.f
 
 **Files:** Modify `src/git_outcomes.rs`；Test：單元測試、`tests/outcomes_regression.py`
 
-- [ ] merge commit 看 `p1..p2` 內非 merge commit 的作者，任一是自己就算；squash 看其 author。
-- [ ] 只靠標題 `(#N)` 認定的單親 PR 照算並計數 `prs_by_subject_only`。rebase 合併且無編號者寫進 README 限制。
-- [ ] git 呼叫仍走 `git()` 包裝，安全性測試要過。測試：別人合併我的分支算、我合併別人的不算、混合作者算一次、squash、cherry-pick 去重。
-- [ ] 量測：PR／其他 merge 總數與週值；掃描時間增加 ≤ 3 秒。Commit。
+- [x] merge commit 看 `p1..p2` 內非 merge commit 的作者，任一是自己就算；squash 看其 author。
+- [x] 只靠標題 `(#N)` 認定的單親 PR 照算並計數 `prs_by_subject_only`。rebase 合併且無編號者寫進 README 限制。
+- [x] git 呼叫仍走 `git()` 包裝，安全性測試要過。測試：別人合併我的分支算、我合併別人的不算、混合作者算一次、squash、cherry-pick 去重。
+- [x] 量測：PR／其他 merge 總數與週值；掃描時間增加 ≤ 3 秒。Commit。
 
 ### Task 10: 回覆數
 

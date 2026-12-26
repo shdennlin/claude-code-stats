@@ -239,5 +239,54 @@ class RepoConfigCannotRunPrograms(unittest.TestCase):
             self.assertFalse(marker.exists(), 'a missing object was lazy-fetched through the ext remote')
 
 
+
+class Attribution(unittest.TestCase):
+    """A merge belongs to whoever wrote the commits it brings in, not to whoever pressed merge."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory(prefix='cc-stats-attr-')
+        base = Path(cls.tmp.name)
+        home = base / 'home'
+        home.mkdir()
+        repo = base / 'repo'
+        repo.mkdir()
+        g = Git(repo, home)
+        g.run('init', '-q', '-b', 'main')
+        g.run('config', 'user.email', ME)
+        g.commit('init', '2026-11-02T09:00:00+00:00', who=OTHER)
+
+        def branch(name, commits, message, when, merged_by):
+            g.run('checkout', '-q', '-b', name, 'main')
+            for i, who in enumerate(commits):
+                g.commit(f'{name} {i}', f'2026-11-03T09:0{i}:00+00:00', who=who)
+            g.run('checkout', '-q', 'main')
+            g.run('merge', '-q', '--no-ff', '-m', message, name, who=merged_by, when=when)
+
+        branch('mine', [ME], "Merge branch 'mine'", '2026-11-04T10:00:00+00:00', OTHER)   # counts
+        branch('theirs', [OTHER], "Merge branch 'theirs'", '2026-11-04T11:00:00+00:00', ME)   # does not
+        branch('mixed', [OTHER, ME], "Merge branch 'mixed'", '2026-11-04T12:00:00+00:00', OTHER)  # once
+        g.commit('feat: typed by hand (#4)', '2026-11-05T10:00:00+00:00')                 # one parent
+        rows = [prompt('2026-11-02T12:00:00Z', 'a1', 'work', str(repo)),
+                assistant('2026-11-02T12:10:00Z', [], str(repo))]
+        path = base / 'projects/p/s.jsonl'
+        path.parent.mkdir(parents=True)
+        path.write_text(''.join(json.dumps(r) + '\n' for r in rows))
+        env = {**os.environ, 'HOME': str(home), 'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_NOSYSTEM': '1'}
+        subprocess.run([str(BIN), '--no-quota', '--dir', str(base / 'projects'), '--out', str(base / 'out'),
+                        '--all', '--tz', 'UTC', '--format', 'json'], capture_output=True, check=True, env=env)
+        cls.data = json.loads((base / 'out/data.json').read_text())
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_merges_follow_the_authors_of_the_merged_commits(self):
+        week = {w['week']: w for w in self.data['runs_weekly_total']}['2026-11-02']
+        self.assertEqual((week['other_merges'], week['merged_prs']), (2, 1))
+
+    def test_a_pr_known_only_from_its_subject_is_reported_as_such(self):
+        self.assertEqual(self.data['runs_git']['prs_by_subject_only'], 1)
+
 if __name__ == '__main__':
     unittest.main()
