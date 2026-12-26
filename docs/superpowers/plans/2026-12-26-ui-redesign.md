@@ -283,9 +283,9 @@ by_branch[].project、runs[].dur_source、runs_git.prs_by_subject_only、quota.f
 
 **Produces:** 一份代號表套用到整份 report：`project-NN`、`branch-NN`、`session-NN`、`skill-NN`、`mcp-NN`、`command-NN`。
 
-- [ ] 規則：使用者 `--merge` 給的 label 保留；`main`／`master`／`develop`／`HEAD` 保留；Claude Code 內建的工具、指令、bundled skill 名稱保留（常數清單）；其他專案、分支、session id、skill、plugin、MCP server 與其工具名、trigger、cwd 全部換代號；title、file、git authors 沿用現行清除。同一名稱在所有位置換成同一代號（含 `daily.by_project`／`union_by_project`、`runs`、`session_days` 的 key、CSV）。
-- [ ] 測試：fixture 的任何自訂字串與路徑不出現在 JSON、三個 CSV、HTML（之後的 Task 加欄位時此測試必須涵蓋新欄位）。
-- [ ] regen 範例腳本在產生後檢查輸出，找到家目錄字串就失敗。Commit `fix(privacy): anonymise projects, branches and custom names`。
+- [x] 規則：使用者 `--merge` 給的 label 保留；`main`／`master`／`develop`／`HEAD` 保留；Claude Code 內建的工具、指令、bundled skill 名稱保留（常數清單）；其他專案、分支、session id、skill、plugin、MCP server 與其工具名、trigger、cwd 全部換代號；title、file、git authors 沿用現行清除。同一名稱在所有位置換成同一代號（含 `daily.by_project`／`union_by_project`、`runs`、`session_days` 的 key、CSV）。
+- [x] 測試：fixture 的任何自訂字串與路徑不出現在 JSON、三個 CSV、HTML（之後的 Task 加欄位時此測試必須涵蓋新欄位）。
+- [x] regen 範例腳本在產生後檢查輸出，找到家目錄字串就失敗。Commit `fix(privacy): anonymise projects, branches and custom names`。
 
 ### Task 2: 平行解析
 
@@ -535,4 +535,5 @@ CC.select.burn.* / CC.select.runs.*   // 現有函式搬入；weekEta 移除
 
 ## 決策紀錄
 
-（執行時填寫）
+- D1（Task 1）：非公開格式的模型 id（不是 `claude-*`，或含 `/`、`:`）也換代號 `model-NN`，因為雲端部署 id 可能帶帳號。
+- D2（Task 1）：不在內建清單的非 MCP 工具名換成 `tool-NN`；清單採白名單，新的內建工具會暫時顯示代號。

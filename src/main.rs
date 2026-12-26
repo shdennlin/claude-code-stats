@@ -15,6 +15,7 @@ fn tz() -> &'static FixedOffset {
     TZ.get().expect("tz not initialized")
 }
 
+mod anonymize;
 mod git_outcomes;
 mod quota;
 
@@ -105,9 +106,9 @@ struct Args {
     #[arg(long, value_name = "COMMAND")]
     run_exclude: Vec<String>,
 
-    /// Strip PII for public demo: clears session.file / project.cwd; replaces
-    /// session titles with "Session NNNN"; replaces non-universal git branches
-    /// with "branch-NN" (keeps main/master/develop/HEAD).
+    /// Strip PII for a public demo: paths, project, branch and session names, titles, author
+    /// emails, and custom skill / command / plugin / MCP names become code names. Built-in names
+    /// and `--merge` labels stay.
     #[arg(long)]
     anonymize: bool,
 
@@ -1350,42 +1351,6 @@ fn within_range(d: &str, from: &Option<NaiveDate>, to: &Option<NaiveDate>) -> bo
         }
     }
     true
-}
-
-fn anonymize_report(r: &mut Report) {
-    // session.file (full filesystem path) + session.title (potentially identifying)
-    let mut title_counter = 0u64;
-    let mut titles = BTreeMap::new();
-    for session in &mut r.sessions {
-        if session.title.is_some() {
-            title_counter += 1;
-            session.title = Some(format!("Session {:04}", title_counter));
-        }
-        titles.insert(session.file.clone(), session.title.clone());
-        session.file.clear();
-    }
-    for day in &mut r.session_days {
-        day.session.title = titles.get(&day.session.file).cloned().flatten();
-        day.session.file.clear();
-    }
-    // git author emails identify the person: a public demo must not carry them
-    r.runs_git.authors.clear();
-    // project.cwd (raw cwd not affected by --merge)
-    for p in &mut r.projects {
-        p.cwd = None;
-    }
-    // branches: keep universal names (main/master/develop/HEAD), anonymize the rest
-    let universal: std::collections::HashSet<&str> = ["main", "master", "develop", "HEAD", ""]
-        .iter()
-        .copied()
-        .collect();
-    let mut branch_counter = 0u64;
-    for b in &mut r.by_branch {
-        if !universal.contains(b.name.as_str()) {
-            branch_counter += 1;
-            b.name = format!("branch-{:02}", branch_counter);
-        }
-    }
 }
 
 fn compute_union(mut ivs: Vec<(DateTime<Utc>, DateTime<Utc>)>) -> u64 {
@@ -2783,7 +2748,8 @@ fn run() -> Result<()> {
     report.runs_weekly = weekly_triggers(&report.runs);
 
     if args.anonymize {
-        anonymize_report(&mut report);
+        let labels = merges.iter().map(|m| m.label.clone()).collect();
+        anonymize::anonymize(&mut report, labels);
     }
 
     let fmt = args.format.to_lowercase();

@@ -37,3 +37,6 @@ scripts/regen-demo.sh
 
 # Per-machine Makefile overrides
 /Makefile.local
+
+# Python
+__pycache__/

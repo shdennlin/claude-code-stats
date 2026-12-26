@@ -90,6 +90,8 @@ cc-stats --default-window-days 30         # HTML viewer's initial date window
 
 `--merge "PATTERN=LABEL"` (repeatable, case-insensitive) collapses any project whose path contains `PATTERN` into a single project named `LABEL`. Without `=LABEL`, the pattern itself is used as the label.
 
+`--anonymize` turns paths, project, branch and session names, titles, author emails and custom skill / command / plugin / MCP names into code names (`project-01`, `skill-02`, …). Names built into Claude Code and your `--merge` labels stay readable.
+
 The HTML viewer also supports merge rules interactively (no rerun needed) — useful for anonymizing screenshots or grouping sub-paths on the fly.
 
 ## Output (`./out/`)
