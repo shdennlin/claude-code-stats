@@ -1,0 +1,4 @@
+Published files copied from npm packages (npm pack), unmodified apart from the name of the second.
+
+echarts 6.1.0   dist/echarts.min.js            -> echarts.min.js      sha256 b66b25aeb4df84e33199dc21694014d336d222cbd9deb0e5a7c14bd6aa0d0fd0
+htm 3.1.1       preact/standalone.umd.js       -> preact-htm.umd.js   sha256 62c4ffea400078c0eda7f435b22726b4961ebdf74c8506f188e92bec41d8ac51
