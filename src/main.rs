@@ -16,6 +16,7 @@ fn tz() -> &'static FixedOffset {
 }
 
 mod git_outcomes;
+mod quota;
 
 const REPORT_HTML_TEMPLATE: &str = include_str!("../templates/report.html");
 
