@@ -55,3 +55,13 @@
 | 與 golden 的差異（JSON、三個 CSV） | — | 無 |
 
 只做平行解析時是 10.5–12.7 s，壓在門檻上。`sample` 顯示序列階段的熱點是逐事件的時間格式化和無緩衝的 CSV 寫入，一併改掉。
+
+### Task 4：精簡並壓縮 HTML 資料
+
+| 項目 | 改前 | 改後 |
+|---|---|---|
+| `report.html` | 28,445,422 bytes | 2,276,302 bytes（8%） |
+| `init`（headless Chrome，1440px，3 次） | 600–643 ms | 393–450 ms |
+| `data.json` 對 golden | — | 無差異 |
+
+時間（load average 約 8.5，有雜訊）：`--no-git` 9.7–11.4 s；含 git 12.8–14.5 s（基準 32.7 s 的 39–44%）。壓縮與 HTML 編碼只占 0.2–0.5 s，其餘是 git 約 3 s。Task 9 要把多 repo 的 git 讀取平行化。

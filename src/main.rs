@@ -16,24 +16,11 @@ fn tz() -> &'static FixedOffset {
 
 mod anonymize;
 mod git_outcomes;
+mod payload;
 mod quota;
 mod scan;
 
 const REPORT_HTML_TEMPLATE: &str = include_str!(concat!(env!("OUT_DIR"), "/report.html"));
-
-/// JSON for embedding inside a `<script>` element. Names in the data come from transcripts (project,
-/// branch, command and skill names, titles), and `serde_json` leaves `<` alone, so a name containing
-/// `</script>` would end the element and let the rest run as markup. These characters only ever occur
-/// inside JSON string literals, where `\uXXXX` is the same character, so nothing is lost. U+2028 and
-/// U+2029 are escaped as well: they were line terminators inside JS string literals before ES2019.
-fn json_for_script<T: Serialize>(value: &T) -> Result<String> {
-    Ok(serde_json::to_string(value)?
-        .replace('<', "\\u003c")
-        .replace('>', "\\u003e")
-        .replace('&', "\\u0026")
-        .replace('\u{2028}', "\\u2028")
-        .replace('\u{2029}', "\\u2029"))
-}
 
 #[derive(Parser, Debug)]
 #[command(name = "cc-stats", about = "Claude Code usage analytics")]
@@ -2791,8 +2778,11 @@ fn run() -> Result<()> {
     }
 
     if want_html {
-        let html =
-            REPORT_HTML_TEMPLATE.replace("/*__CC_STATS_DATA__*/null", &json_for_script(&report)?);
+        let html = REPORT_HTML_TEMPLATE.replacen(
+            "/*__CC_STATS_PAYLOAD__*/",
+            &payload::encode(&report)?,
+            1,
+        );
         let p = args.out.join("report.html");
         fs::write(&p, &html)?;
         println!("wrote {}", p.display());
@@ -3487,21 +3477,6 @@ mod run_tests {
         let total: f64 = heatmap(&threads, &utc0).iter().map(|c| c.hours).sum();
         // 30 min before midnight + 45 min after it + 10 min later the same day
         assert!((total - (30.0 + 45.0 + 10.0) / 60.0).abs() < 1e-9);
-    }
-
-    #[test]
-    fn json_embedded_in_a_script_element_cannot_end_it() {
-        let v = json!({"name": "</script><!--&\u{2028}\u{2029}>", "n": 1});
-        let out = json_for_script(&v).unwrap();
-        assert!(
-            !out.contains(['<', '>', '&', '\u{2028}', '\u{2029}']),
-            "{out}"
-        );
-        assert_eq!(
-            serde_json::from_str::<Value>(&out).unwrap(),
-            v,
-            "escapes are plain JSON, nothing is lost"
-        );
     }
 
     fn proj_run(session: &str, project: &str, a: i64, b: i64) -> RunBuild {

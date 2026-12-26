@@ -1,6 +1,12 @@
 // ---------- init ----------
-function init() {
-  if (!DATA) { document.body.appendChild(el('p', {style:'padding:40px'}, 'No data embedded.')); return; }
+async function init() {
+  const fail = message => document.body.prepend(el('p', {style:'padding:40px'}, message));
+  if (!DATA && PAYLOAD && !PAYLOAD.startsWith('/*')) {
+    if (!CC.payload.supported()) return fail('This report needs a newer browser: DecompressionStream is missing.');
+    try { DATA = CC.payload.decode(await CC.payload.inflate(PAYLOAD)); }
+    catch (e) { console.error(e); return fail('The data in this report could not be read.'); }
+  }
+  if (!DATA) return fail('No data embedded.');
 
   const metaParts = [
     DATA.summary.earliest + ' → ' + DATA.summary.latest,
@@ -79,6 +85,7 @@ function init() {
     sesLimitSelect.addEventListener('change', e => { state.sesLimit = parseInt(e.target.value, 10) || 100; render(); });
   }
   rebuild();
+  performance.mark('CC_READY');
 }
 
 function renderAvgBasis() {

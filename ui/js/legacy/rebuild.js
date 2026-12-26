@@ -22,7 +22,7 @@ function rebuild() {
 }
 
 function mergedSessions() {
-  const sessions = (DATA.session_days || DATA.sessions)
+  const sessions = DATA.session_days
     .filter(s => !isOmitted(s.project))
     .map(s => ({...s, project: applyMerge(s.project)}))
     .filter(s => !isOmitted(s.project));

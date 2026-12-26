@@ -312,11 +312,11 @@ by_branch[].project、runs[].dur_source、runs_git.prs_by_subject_only、quota.f
 
 **Produces:** `payload::encode(&Report) -> Result<String>`；`CC.payload.inflate(b64) -> Promise<obj>`；`CC.payload.decode(obj) -> data`。
 
-- [ ] 測試：fixture 的 HTML 解壓 decode 後，除 `sessions` 外與 `data.json` 深度相等；引號、`</script>`、中文往返不變。
-- [ ] `runs_regression.py` 解析 `const DATA = ` 的防注入測試改成解壓後驗證同樣的斷言。
-- [ ] 移除對 `DATA.sessions` 的依賴；`init` 改 async。
-- [ ] `tests/anonymize_regression.py` 改成解壓 HTML 後掃描，斷言不變。
-- [ ] 量測 `report.html` ≤ 8 MB（預期約 2–5 MB）。Commit。
+- [x] 測試：fixture 的 HTML 解壓 decode 後，除 `sessions` 外與 `data.json` 深度相等；引號、`</script>`、中文往返不變。
+- [x] `runs_regression.py` 解析 `const DATA = ` 的防注入測試改成解壓後驗證同樣的斷言。
+- [x] 移除對 `DATA.sessions` 的依賴；`init` 改 async。
+- [x] `tests/anonymize_regression.py` 改成解壓 HTML 後掃描，斷言不變。
+- [x] 量測 `report.html` ≤ 8 MB（預期約 2–5 MB）。Commit。
 
 ### Task 5: 新增資料欄位
 

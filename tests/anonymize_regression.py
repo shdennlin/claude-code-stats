@@ -10,7 +10,9 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / os.environ.get('CC_STATS_BIN', 'target/debug/cc-stats')
 sys.path.insert(0, str(ROOT / 'tests/fixtures'))
+sys.path.insert(0, str(ROOT / 'tests'))
 import make_fixture  # noqa: E402
+import report_payload  # noqa: E402
 
 OUTPUTS = ('data.json', 'daily.csv', 'projects.csv', 'sessions.csv', 'report.html')
 # strings that only the fixture's own names and paths contain
@@ -33,7 +35,11 @@ def generate(tmp, *args):
     subprocess.run([str(BIN), '--no-quota', '--no-git', '--dir', str(base / 'projects'), '--out',
                     str(base / 'out'), '--all', '--tz', '+08:00', *args],
                    capture_output=True, text=True, check=True)
-    return {name: (base / 'out' / name).read_text() for name in OUTPUTS}
+    out = {name: (base / 'out' / name).read_text() for name in OUTPUTS}
+    # the report's data is compressed: scan what it unpacks to, not just the file
+    out['report.html payload'] = json.dumps(report_payload.decode(out['report.html']),
+                                            ensure_ascii=False)
+    return out
 
 
 class Anonymize(unittest.TestCase):

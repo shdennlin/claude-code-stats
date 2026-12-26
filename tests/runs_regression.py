@@ -6,6 +6,8 @@ import subprocess
 import tempfile
 import unittest
 
+import report_payload
+
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / os.environ.get('CC_STATS_BIN', 'target/debug/cc-stats')
 _n = [0]
@@ -288,14 +290,15 @@ class ReportEmbedding(unittest.TestCase):
         self.assertEqual(self.html.count('<!--'), self.template.count('<!--'))
 
     def test_the_embedded_data_still_round_trips_exactly(self):
-        i = self.html.index('const DATA = ') + len('const DATA = ')
-        data, _ = json.JSONDecoder().raw_decode(self.html[i:])
+        data = report_payload.decode(self.html)
         self.assertEqual(data['runs'][0]['trigger'], EVIL)
         self.assertEqual(data['runs'][0]['skills'], [EVIL + '2\u2028\u2029'])
 
-    def test_line_separators_are_escaped_too(self):
-        # U+2028 / U+2029 were line terminators in JS string literals before ES2019
-        self.assertNotIn('\u2028', self.html.split('const DATA = ', 1)[1].split('const STORAGE_KEY', 1)[0])
+    def test_no_transcript_text_reaches_the_script_as_text(self):
+        # the payload is base64, so nothing in a name can be read as markup or a line terminator
+        script = self.html.split('const PAYLOAD = ', 1)[1].split('const STORAGE_KEY', 1)[0]
+        self.assertNotIn('\u2028', script)
+        self.assertNotIn(EVIL, self.html)
 
 
 if __name__ == '__main__':

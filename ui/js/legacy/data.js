@@ -1,4 +1,6 @@
-const DATA = /*__CC_STATS_DATA__*/null;
+// Tests splice data in here; a generated report fills PAYLOAD instead and init() unpacks it.
+let DATA = /*__CC_STATS_DATA__*/null;
+const PAYLOAD = "/*__CC_STATS_PAYLOAD__*/";
 const STORAGE_KEY = 'cc-stats-v1';
 
 function countWeekdaysInRange(from, to) {
