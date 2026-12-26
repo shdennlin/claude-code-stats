@@ -145,7 +145,7 @@ weeks to keep history that Syrtis may drop. Silences over 2 hours are left empty
 | **Content composition** | thinking / text / tool_use block ratio. |
 | **Stop reason** | `end_turn` / `tool_use` / `stop_sequence` distribution. |
 | **Run** | One human prompt until the next, answered by at least one assistant message. Main sessions only: subagent files and sidechain lines are part of their parent's run. A session resumed into a new file counts each prompt once. |
-| **Run duration** | Active time of the run: every gap between two consecutive events is capped at `--gap`, so sleep, permission waits and left-open sessions do not inflate it. |
+| **Run duration** | Claude Code's own `turn_duration` record where the turn has one (about nine in ten), less the time it waited for your answer to a question or plan. Turns without a record are estimated from gaps between events, each capped at `--gap`. Idle time between turns is not counted. `runs[].dur_source` says which was used (`recorded`, `gaps`, `mixed`). Sub-agent time has no record and is always estimated. |
 | **Trigger** | What started the run, discovered from the transcript, never configured: the slash command you typed, else the first Skill the agent invoked, else `(plain prompt)`. Built-in local commands (`/compact`, `/model`, ...) are not runs; add more with `--run-exclude`. |
 | **Interrupts** | `[Request interrupted by user]` markers inside a run, and whether the run ended on one. An observation of where you stepped in, not a score. |
 | **runner / new** | `runner` = at least 5 runs and 30% of them over 10 minutes. `new` = first seen in the last 14 days of the data. |

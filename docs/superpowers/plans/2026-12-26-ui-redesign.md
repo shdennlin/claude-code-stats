@@ -345,11 +345,11 @@ by_branch[].project、runs[].dur_source、runs_git.prs_by_subject_only、quota.f
 
 **背景：** `{"type":"system","subtype":"turn_duration","durationMs":…}` 約覆蓋九成的主 session 提問，sub-agent 檔沒有。現行間隔法把長 run 截短、把喚醒之間的閒置算成工作。
 
-- [ ] 查證 `durationMs` 含不含等人時間（`AskUserQuestion`／`ExitPlanMode`、授權等待）。找不到等待超過 5 分鐘的樣本時，預設「扣掉 `tool_use`→`tool_result` 的等人時間」。
-- [ ] 有紀錄的輪次：區間 = `[timestamp - durationMs, timestamp]`，起點不得早於該 run 第一個事件；沒有紀錄的沿用間隔法；多輪取聯集。`durationMs` 為負、超過 24 小時或缺欄位時退回間隔法。
-- [ ] 測試涵蓋上述每一條；紀錄 40 分鐘而中間 30 分鐘無訊息 → 40 分鐘；兩輪間閒置 1 小時不計。
-- [ ] `runs[].dur_source`。sub-agent 時間仍是推估，README 寫明。
-- [ ] 量測：總 run 時數、單輪／多輪、recorded 佔比。Commit。
+- [x] 查證 `durationMs` 含不含等人時間（`AskUserQuestion`／`ExitPlanMode`、授權等待）。找不到等待超過 5 分鐘的樣本時，預設「扣掉 `tool_use`→`tool_result` 的等人時間」。
+- [x] 有紀錄的輪次：區間 = `[timestamp - durationMs, timestamp]`，起點不得早於該 run 第一個事件；沒有紀錄的沿用間隔法；多輪取聯集。`durationMs` 為負、超過 24 小時或缺欄位時退回間隔法。
+- [x] 測試涵蓋上述每一條；紀錄 40 分鐘而中間 30 分鐘無訊息 → 40 分鐘；兩輪間閒置 1 小時不計。
+- [x] `runs[].dur_source`。sub-agent 時間仍是推估，README 寫明。
+- [x] 量測：總 run 時數、單輪／多輪、recorded 佔比。Commit。
 
 ### Task 8: sub-agent 只扣主 agent 真正在等的時間，產生 `agent_activity`
 

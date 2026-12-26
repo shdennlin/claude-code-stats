@@ -259,6 +259,26 @@ class HeatmapRegression(unittest.TestCase):
         self.assertAlmostEqual(sum(c['hours'] for c in self.cells.values()), weekly)
 
 
+class TurnDurationRegression(unittest.TestCase):
+    """The harness's own turn time wins over the gap estimate, and says so."""
+
+    def test_a_recorded_turn_is_reported_with_its_source(self):
+        with tempfile.TemporaryDirectory(prefix='cc-stats-turn-') as tmp:
+            base = Path(tmp)
+            end = {'type': 'system', 'subtype': 'turn_duration', 'durationMs': 2_400_000,
+                   'timestamp': '2026-11-02T10:40:00Z', 'uuid': 'td', 'cwd': '/fixture/a'}
+            rows = [prompt('2026-11-02T10:00:00Z', 't1'), assistant('2026-11-02T10:05:00Z'),
+                    assistant('2026-11-02T10:40:00Z'), end]
+            path = base / 'projects/p/s.jsonl'
+            path.parent.mkdir(parents=True)
+            path.write_text(''.join(json.dumps(r) + '\n' for r in rows))
+            subprocess.run([str(BIN), '--no-quota', '--no-git', '--dir', str(base / 'projects'),
+                            '--out', str(base / 'out'), '--all', '--tz', 'UTC'],
+                           capture_output=True, text=True, check=True)
+            run = json.loads((base / 'out/data.json').read_text())['runs'][0]
+        self.assertEqual((run['dur_sec'], run['dur_source']), (2400, 'recorded'))
+
+
 class ReportEmbedding(unittest.TestCase):
     """Names come from transcripts, so they must not be able to end the <script> element they are embedded in."""
 

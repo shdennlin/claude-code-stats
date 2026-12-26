@@ -598,6 +598,25 @@ struct Event {
     sidechain: bool,         // subagent traffic: never part of a main-session run
     uuid: Option<String>,
     copied: bool, // history copied from another transcript (resume / fork): counted there, not here
+    /// A `turn_duration` record, with the length the harness measured when it is usable (ms).
+    turn: Option<Option<i64>>,
+    calls: Vec<(String, Waiting)>, // tool_use ids after which the agent is waiting on someone else
+    results: Vec<String>,          // tool_use ids answered by this line
+}
+
+/// Who a tool call hands the turn to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Waiting {
+    User,  // a question or a plan to approve
+    Child, // a subagent or workflow
+}
+
+fn waiting_on(tool: &str) -> Option<Waiting> {
+    match tool {
+        "AskUserQuestion" | "ExitPlanMode" => Some(Waiting::User),
+        "Agent" | "Task" | "Workflow" => Some(Waiting::Child),
+        _ => None,
+    }
 }
 
 /// Role of a transcript line for run reconstruction.
@@ -1271,6 +1290,27 @@ fn parse_event(v: &Value) -> Option<Event> {
     let mut content_types: Vec<String> = Vec::new();
     let mut tools: Vec<String> = Vec::new();
     let mut skills: Vec<String> = Vec::new();
+    let mut calls: Vec<(String, Waiting)> = Vec::new();
+    let turn = (typ == "system"
+        && v.get("subtype").and_then(Value::as_str) == Some("turn_duration"))
+    .then(|| {
+        // negative or longer than a day is a broken clock, not work
+        v.get("durationMs")
+            .and_then(Value::as_i64)
+            .filter(|ms| (0..=86_400_000).contains(ms))
+    });
+    let results: Vec<String> = v
+        .pointer("/message/content")
+        .and_then(Value::as_array)
+        .map(|blocks| {
+            blocks
+                .iter()
+                .filter(|b| b.get("type").and_then(Value::as_str) == Some("tool_result"))
+                .filter_map(|b| b.get("tool_use_id").and_then(Value::as_str))
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default();
     let skill = v
         .get("attributionSkill")
         .and_then(|x| x.as_str())
@@ -1298,6 +1338,11 @@ fn parse_event(v: &Value) -> Option<Event> {
                         if ct == "tool_use" {
                             if let Some(name) = c.get("name").and_then(|x| x.as_str()) {
                                 tools.push(name.to_string());
+                                if let (Some(who), Some(id)) =
+                                    (waiting_on(name), c.get("id").and_then(Value::as_str))
+                                {
+                                    calls.push((id.to_string(), who));
+                                }
                                 if name == "Skill" {
                                     if let Some(sk) =
                                         c.pointer("/input/skill").and_then(Value::as_str)
@@ -1371,6 +1416,9 @@ fn parse_event(v: &Value) -> Option<Event> {
         sidechain,
         uuid: v.get("uuid").and_then(Value::as_str).map(String::from),
         copied: false,
+        turn,
+        calls,
+        results,
         billing_key,
         usage: v.pointer("/message/usage").cloned(),
         cost_usd: event_cost,
@@ -1601,9 +1649,10 @@ const LOCAL_COMMANDS: &[&str] = &[
 
 #[derive(Debug, Clone, Serialize)]
 struct Run {
-    date: String, // scan-tz date of the prompt
-    start: i64,   // prompt time, unix seconds
-    dur_sec: u64, // active time: gaps between consecutive events are capped (see `step_cap`)
+    date: String,             // scan-tz date of the prompt
+    start: i64,               // prompt time, unix seconds
+    dur_sec: u64, // the harness's own turn times where recorded, else capped gaps (see `step_cap`)
+    dur_source: &'static str, // "recorded", "gaps" or "mixed"
     trigger: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     skills: Vec<String>, // every Skill the agent invoked during the run
@@ -1675,6 +1724,10 @@ fn steps(ticks: &[Tick], gap_sec: i64) -> Vec<(i64, i64)> {
 #[derive(Default)]
 struct RunAcc {
     copied: bool,
+    /// (ticks before the record, its time, its length) for each `turn_duration` in the run
+    turns: Vec<(usize, i64, Option<i64>)>,
+    asked: HashMap<String, i64>, // open questions to the user: tool_use id -> when
+    waits: Vec<(i64, i64)>,      // answered ones
     uuid: Option<String>,
     command: Option<String>,
     ticks: Vec<Tick>,
@@ -1685,6 +1738,47 @@ struct RunAcc {
 }
 
 /// Rebuild the runs of one transcript. Pure: no timezone, no globals.
+/// When the agent was working during one run. A turn that ends in a `turn_duration` record counts
+/// that measured stretch, less the time the user took to answer a question; a turn without one is
+/// estimated from the gaps between its lines. The idle time between turns belongs to neither.
+fn run_segments(
+    ticks: &[Tick],
+    turns: &[(usize, i64, Option<i64>)],
+    waits: &[(i64, i64)],
+    gap_sec: i64,
+) -> (Vec<(i64, i64)>, &'static str) {
+    let mut segs = Vec::new();
+    let (mut recorded, mut guessed) = (false, false);
+    let (mut done, mut floor) = (0, ticks[0].t);
+    for &(upto, at, ms) in turns {
+        match ms {
+            Some(ms) => {
+                recorded = true;
+                let start = (at - ms / 1000).max(floor);
+                if at > start {
+                    segs.extend(subtract_intervals((start, at), waits));
+                }
+            }
+            None => {
+                guessed |= upto - done > 1;
+                segs.extend(steps(&ticks[done..upto], gap_sec));
+            }
+        }
+        (done, floor) = (upto, at);
+    }
+    if ticks.len() - done > 1 {
+        guessed = true;
+        segs.extend(steps(&ticks[done..], gap_sec));
+    }
+    let source = match (recorded, guessed) {
+        (true, false) => "recorded",
+        (true, true) => "mixed",
+        (false, _) => "gaps",
+    };
+    segs.retain(|(a, z)| z > a);
+    (merge_intervals(segs), source)
+}
+
 fn build_runs(events: &[Event], gap_sec: i64, exclude: &[String]) -> Vec<RunBuild> {
     let mut out = Vec::new();
     let mut cur: Option<RunAcc> = None;
@@ -1705,7 +1799,7 @@ fn build_runs(events: &[Event], gap_sec: i64, exclude: &[String]) -> Vec<RunBuil
             .clone()
             .or_else(|| a.skills.first().cloned())
             .unwrap_or_else(|| PLAIN_PROMPT.to_string());
-        let segs = steps(&a.ticks, gap_sec);
+        let (segs, dur_source) = run_segments(&a.ticks, &a.turns, &a.waits, gap_sec);
         let dur: u64 = segs.iter().map(|(s, z)| (z - s) as u64).sum();
         let mut skills: Vec<String> = Vec::new();
         for s in a.skills {
@@ -1719,6 +1813,7 @@ fn build_runs(events: &[Event], gap_sec: i64, exclude: &[String]) -> Vec<RunBuil
                 date: String::new(),
                 start,
                 dur_sec: dur,
+                dur_source,
                 trigger,
                 skills,
                 interrupts: a.interrupts,
@@ -1733,6 +1828,9 @@ fn build_runs(events: &[Event], gap_sec: i64, exclude: &[String]) -> Vec<RunBuil
         });
     };
     for e in events {
+        if let (false, Some(ms), Some(a)) = (e.sidechain, e.turn, cur.as_mut()) {
+            a.turns.push((a.ticks.len(), e.dt_utc.timestamp(), ms));
+        }
         if e.sidechain || e.role == Role::Other {
             continue;
         }
@@ -1749,6 +1847,15 @@ fn build_runs(events: &[Event], gap_sec: i64, exclude: &[String]) -> Vec<RunBuil
         }
         let Some(a) = cur.as_mut() else { continue };
         a.ticks.push(Tick::of(e));
+        let at = e.dt_utc.timestamp();
+        for (id, _) in e.calls.iter().filter(|(_, who)| *who == Waiting::User) {
+            a.asked.insert(id.clone(), at);
+        }
+        for id in &e.results {
+            if let Some(since) = a.asked.remove(id) {
+                a.waits.push((since, at));
+            }
+        }
         a.ended_by_interrupt = e.interrupted;
         if e.interrupted {
             a.interrupts += 1;
@@ -3149,6 +3256,127 @@ mod run_tests {
     use super::*;
     use serde_json::json;
 
+    /// Events the way the parser builds them, `t` seconds after the run's prompt.
+    fn row(t: i64, mut v: Value) -> Event {
+        v["timestamp"] = DateTime::from_timestamp(1_800_000_000 + t, 0)
+            .unwrap()
+            .to_rfc3339()
+            .into();
+        parse_event(&v).unwrap()
+    }
+    fn says(t: i64) -> Event {
+        row(t, json!({"type": "assistant", "message": {"content": []}}))
+    }
+    fn asks(t: i64, tool: &str, id: &str) -> Event {
+        row(
+            t,
+            json!({"type": "assistant", "message": {"content":
+                [{"type": "tool_use", "id": id, "name": tool, "input": {}}]}}),
+        )
+    }
+    fn answered(t: i64, id: &str) -> Event {
+        row(
+            t,
+            json!({"type": "user", "message": {"content":
+                [{"type": "tool_result", "tool_use_id": id, "content": "ok"}]}}),
+        )
+    }
+    fn asked(t: i64) -> Event {
+        row(t, json!({"type": "user", "message": {"content": "go"}}))
+    }
+    fn took(t: i64, ms: Value) -> Event {
+        row(
+            t,
+            json!({"type": "system", "subtype": "turn_duration", "durationMs": ms}),
+        )
+    }
+    fn run_of(events: &[Event]) -> (u64, &'static str) {
+        let runs = build_runs(events, 900, &[]);
+        assert_eq!(runs.len(), 1);
+        (runs[0].run.dur_sec, runs[0].run.dur_source)
+    }
+
+    #[test]
+    fn a_recorded_turn_counts_its_silent_stretches() {
+        // 30 silent minutes: the gap method would drop them
+        let events = [
+            asked(0),
+            says(300),
+            says(2100),
+            says(2400),
+            took(2400, json!(2_400_000)),
+        ];
+        assert_eq!(run_of(&events), (2400, "recorded"));
+    }
+
+    #[test]
+    fn idle_time_between_two_turns_is_not_counted() {
+        let events = [
+            asked(0),
+            says(60),
+            took(60, json!(60_000)),
+            says(3700),
+            says(3760),
+            took(3760, json!(60_000)),
+        ];
+        assert_eq!(run_of(&events), (120, "recorded"));
+    }
+
+    #[test]
+    fn a_recorded_turn_cannot_start_before_its_prompt() {
+        let events = [asked(0), says(60), took(60, json!(600_000))];
+        assert_eq!(run_of(&events), (60, "recorded"));
+    }
+
+    #[test]
+    fn an_unusable_record_falls_back_to_gaps() {
+        for bad in [
+            json!(-5),
+            json!(90_000_000_000_i64),
+            json!(null),
+            json!("9"),
+        ] {
+            let events = [asked(0), says(100), says(200), took(200, bad.clone())];
+            assert_eq!(run_of(&events), (200, "gaps"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn time_spent_waiting_for_the_user_is_taken_out_of_a_recorded_turn() {
+        let events = [
+            asked(0),
+            asks(100, "AskUserQuestion", "q"),
+            answered(700, "q"),
+            says(800),
+            took(800, json!(800_000)),
+        ];
+        assert_eq!(run_of(&events), (200, "recorded"));
+    }
+
+    #[test]
+    fn turns_with_and_without_a_record_are_added_up() {
+        let events = [
+            asked(0),
+            says(50),
+            took(50, json!(50_000)),
+            says(2000),
+            says(2030),
+        ];
+        assert_eq!(run_of(&events), (80, "mixed"));
+    }
+
+    #[test]
+    fn overlapping_records_are_not_counted_twice() {
+        let events = [
+            asked(0),
+            says(100),
+            took(100, json!(100_000)),
+            says(150),
+            took(150, json!(120_000)),
+        ];
+        assert_eq!(run_of(&events), (150, "recorded"));
+    }
+
     fn ev(role: Role, t: i64) -> Event {
         Event {
             billing_key: None,
@@ -3174,6 +3402,9 @@ mod run_tests {
             sidechain: false,
             uuid: None,
             copied: false,
+            turn: None,
+            calls: vec![],
+            results: vec![],
         }
     }
     fn prompt(t: i64, uuid: &str) -> Event {
@@ -3817,6 +4048,7 @@ mod run_tests {
             date: date.into(),
             start: 0,
             dur_sec: dur,
+            dur_source: "gaps",
             trigger: trigger.into(),
             skills: vec![],
             interrupts: 1,
