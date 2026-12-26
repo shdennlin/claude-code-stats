@@ -3,7 +3,7 @@ use chrono::{DateTime, Datelike, FixedOffset, Local, NaiveDate, TimeZone, Timeli
 use clap::Parser;
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -597,6 +597,7 @@ struct Event {
     tool_result: bool,       // user line carrying a tool_result block: the answer to a tool call
     sidechain: bool,         // subagent traffic: never part of a main-session run
     uuid: Option<String>,
+    copied: bool, // history copied from another transcript (resume / fork): counted there, not here
 }
 
 /// Role of a transcript line for run reconstruction.
@@ -719,13 +720,71 @@ struct SessionDay {
     session: SessionStat,
 }
 
+/// Resuming or forking a session copies earlier events into a new transcript, with the same uuids
+/// and timestamps. Mark every copy, so each event counts once, in the transcript it came from.
+///
+/// Nothing in a copy says where it came from, so the original is picked from the content alone
+/// (file dates do not survive backups): a subagent file sitting under the session it names comes
+/// first; then a file that is wholly contained in others (the history before anyone resumed it);
+/// then the file whose own events start earliest. Path order breaks what is left.
+fn deduplicate_events(sessions: &mut [(PathBuf, SessionMeta, Vec<Event>)]) {
+    let mut files_with: HashMap<&str, (usize, bool)> = HashMap::new(); // uuid -> (last file, shared)
+    for (si, (_, _, events)) in sessions.iter().enumerate() {
+        for id in events.iter().filter_map(|e| e.uuid.as_deref()) {
+            let seen = files_with.entry(id).or_insert((si, false));
+            if seen.0 != si {
+                *seen = (si, true);
+            }
+        }
+    }
+    let mut order: Vec<usize> = (0..sessions.len()).collect();
+    order.sort_by_cached_key(|&si| {
+        let (path, meta, events) = &sessions[si];
+        let away = subagent_session(path).is_some_and(|parent| meta.session_id != Some(parent));
+        let own_start = events
+            .iter()
+            .filter(|e| e.uuid.as_deref().is_some_and(|id| !files_with[id].1))
+            .map(|e| e.dt_utc)
+            .next();
+        (away, own_start, si)
+    });
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut copies: Vec<(usize, Vec<usize>, bool)> = Vec::new();
+    for si in order {
+        let events = &sessions[si].2;
+        let (mut identified, mut copied) = (0, Vec::new());
+        for (ei, e) in events.iter().enumerate() {
+            if let Some(id) = e.uuid.as_deref() {
+                identified += 1;
+                if !seen.insert(id) {
+                    copied.push(ei);
+                }
+            }
+        }
+        if !copied.is_empty() {
+            // nothing but copies: the untagged lines around them were copied too
+            let all = copied.len() == identified;
+            copies.push((si, copied, all));
+        }
+    }
+    for (si, copied, all) in copies {
+        let events = &mut sessions[si].2;
+        if all {
+            events.iter_mut().for_each(|e| e.copied = true);
+        } else {
+            copied.into_iter().for_each(|ei| events[ei].copied = true);
+        }
+    }
+}
+
 // Retain every event for activity/tool metrics, but charge API usage only once.
 // Syrtis/tokscale-core uses message.id + requestId and per-field maxima.
 fn deduplicate_usage(sessions: &mut [(PathBuf, SessionMeta, Vec<Event>)]) {
     // Positions and borrows only: cloning every usage object was a large part of the run time.
     struct Snapshot<'a> {
         owner: (usize, usize),
-        owner_at: DateTime<Utc>,
+        /// (is a copy, time): the earliest event that is not a copy carries the usage.
+        owner_rank: (bool, DateTime<Utc>),
         tokens: Tokens,
         /// The usage object with the most output tokens.
         usage: &'a Value,
@@ -746,15 +805,15 @@ fn deduplicate_usage(sessions: &mut [(PathBuf, SessionMeta, Vec<Event>)]) {
             };
             let snapshot = snapshots.entry(key).or_insert_with(|| Snapshot {
                 owner: (si, ei),
-                owner_at: e.dt_utc,
+                owner_rank: (e.copied, e.dt_utc),
                 tokens: e.tokens,
                 usage,
                 usage_output: e.tokens.output,
                 modifiers: [None, None],
             });
-            if e.dt_utc < snapshot.owner_at {
+            if (e.copied, e.dt_utc) < snapshot.owner_rank {
                 snapshot.owner = (si, ei);
-                snapshot.owner_at = e.dt_utc;
+                snapshot.owner_rank = (e.copied, e.dt_utc);
             }
             // Billing modifiers can arrive without increasing token counts.
             // Preserve known values when a more complete usage omits them.
@@ -836,6 +895,9 @@ fn active_intervals(
     let mut intervals = Vec::new();
     for pair in events.windows(2) {
         let (a, b) = (&pair[0], &pair[1]);
+        if b.copied {
+            continue;
+        }
         let gap = (b.dt_utc - a.dt_utc).num_seconds();
         if gap <= 0 || gap as u64 > gap_sec {
             continue;
@@ -1308,6 +1370,7 @@ fn parse_event(v: &Value) -> Option<Event> {
         tool_result,
         sidechain,
         uuid: v.get("uuid").and_then(Value::as_str).map(String::from),
+        copied: false,
         billing_key,
         usage: v.pointer("/message/usage").cloned(),
         cost_usd: event_cost,
@@ -1331,6 +1394,7 @@ fn parse_event(v: &Value) -> Option<Event> {
 
 struct SessionMeta {
     cwd: String,
+    session_id: Option<String>, // as recorded in the transcript; a copied subagent file keeps it
     ai_title: Option<String>,
     custom_title: Option<String>,
 }
@@ -1340,6 +1404,7 @@ fn process_jsonl(path: &Path) -> Option<(SessionMeta, Vec<Event>)> {
     let reader = BufReader::new(file);
     let mut events = Vec::new();
     let mut cwd: Option<String> = None;
+    let mut session_id: Option<String> = None;
     let mut ai_title: Option<String> = None;
     let mut custom_title: Option<String> = None;
     for line in reader.lines().flatten() {
@@ -1354,6 +1419,9 @@ fn process_jsonl(path: &Path) -> Option<(SessionMeta, Vec<Event>)> {
             if let Some(c) = v.get("cwd").and_then(|x| x.as_str()) {
                 cwd = Some(c.to_string());
             }
+        }
+        if session_id.is_none() {
+            session_id = v.get("sessionId").and_then(Value::as_str).map(String::from);
         }
         let typ = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
         if typ == "ai-title" {
@@ -1373,6 +1441,7 @@ fn process_jsonl(path: &Path) -> Option<(SessionMeta, Vec<Event>)> {
     Some((
         SessionMeta {
             cwd: cwd.unwrap_or_default(),
+            session_id,
             ai_title,
             custom_title,
         },
@@ -1550,6 +1619,7 @@ struct Run {
 struct RunBuild {
     run: Run,
     segs: Vec<(i64, i64)>, // active segments in unix seconds, for concurrency
+    copied: bool,          // the prompt is a copy of one in another transcript
     session: String,       // "<project folder>/<session id>": ties subagent work to its parent run
 }
 
@@ -1604,6 +1674,7 @@ fn steps(ticks: &[Tick], gap_sec: i64) -> Vec<(i64, i64)> {
 
 #[derive(Default)]
 struct RunAcc {
+    copied: bool,
     uuid: Option<String>,
     command: Option<String>,
     ticks: Vec<Tick>,
@@ -1656,6 +1727,7 @@ fn build_runs(events: &[Event], gap_sec: i64, exclude: &[String]) -> Vec<RunBuil
                 uuid: a.uuid,
                 events: a.ticks.len(),
             },
+            copied: a.copied,
             segs,
             session: String::new(),
         });
@@ -1668,6 +1740,7 @@ fn build_runs(events: &[Event], gap_sec: i64, exclude: &[String]) -> Vec<RunBuil
             finish(cur.take(), &mut out);
             cur = Some(RunAcc {
                 uuid: e.uuid.clone(),
+                copied: e.copied,
                 command: e.command.clone(),
                 ticks: vec![Tick::of(e)],
                 ..Default::default()
@@ -1698,7 +1771,7 @@ fn dedupe_runs(runs: Vec<RunBuild>) -> Vec<RunBuild> {
         match r.run.uuid.clone() {
             Some(u) => match by_uuid.get(&u) {
                 Some(&i) => {
-                    if r.run.events > out[i].run.events {
+                    if (r.run.events, !r.copied) > (out[i].run.events, !out[i].copied) {
                         out[i] = r;
                     }
                 }
@@ -1880,14 +1953,13 @@ fn weekly_triggers(runs: &[Run]) -> Vec<WeeklyTrigger> {
 /// Gap-capped active segments of one transcript, from every user/assistant line (a subagent's own
 /// lines are all sidechain, so unlike `build_runs` nothing is skipped on that account).
 fn agent_segments(events: &[Event], gap_sec: i64) -> Vec<(i64, i64)> {
-    let ticks: Vec<Tick> = events
-        .iter()
-        .filter(|e| e.role != Role::Other)
-        .map(Tick::of)
-        .collect();
+    let seen: Vec<&Event> = events.iter().filter(|e| e.role != Role::Other).collect();
+    let ticks: Vec<Tick> = seen.iter().map(|e| Tick::of(e)).collect();
     steps(&ticks, gap_sec)
         .into_iter()
-        .filter(|(a, z)| z > a)
+        .zip(seen.windows(2))
+        .filter(|&((a, z), pair)| z > a && !pair[1].copied)
+        .map(|(segment, _)| segment)
         .collect()
 }
 
@@ -2200,6 +2272,7 @@ fn run() -> Result<()> {
     }
 
     let mut loaded = scan::scan(&projects_dir, scan::thread_count());
+    deduplicate_events(&mut loaded);
     deduplicate_usage(&mut loaded);
 
     // Per-project aggregates
@@ -2344,7 +2417,7 @@ fn run() -> Result<()> {
         }
         let mut intervals = active_intervals(&events, gap_sec);
         intervals.retain(|(start, _, _)| within_range(&date_key(*start), &from, &to));
-        events.retain(|e| within_range(&date_key(e.dt_utc), &from, &to));
+        events.retain(|e| !e.copied && within_range(&date_key(e.dt_utc), &from, &to));
         if events.is_empty() && intervals.is_empty() {
             continue;
         }
@@ -3100,6 +3173,7 @@ mod run_tests {
             tool_result: false,
             sidechain: false,
             uuid: None,
+            copied: false,
         }
     }
     fn prompt(t: i64, uuid: &str) -> Event {

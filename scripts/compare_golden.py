@@ -14,13 +14,13 @@ diffs, added = Counter(), Counter()
 def walk(a, b, path):
     if isinstance(a, dict) and isinstance(b, dict):
         for k in a.keys() | b.keys():
+            # keys that are names (projects, tools, …) collapse to '*', so none is ever printed
+            name = k if re.fullmatch(r'[a-z][a-z0-9_]*', k) else '*'
             if k not in a:
-                added[f'{path}.{k}'] += 1
+                added[f'{path}.{name}'] += 1
             elif k not in b:
-                diffs[f'{path}.{k} (removed)'] += 1
+                diffs[f'{path}.{name} (removed)'] += 1
             else:
-                # keys that are names (projects, tools, …) collapse to '*'
-                name = k if re.fullmatch(r'[a-z0-9_]+', k) else '*'
                 walk(a[k], b[k], f'{path}.{name}')
     elif isinstance(a, list) and isinstance(b, list):
         if len(a) != len(b):

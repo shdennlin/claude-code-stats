@@ -331,13 +331,13 @@ by_branch[].project、runs[].dur_source、runs_git.prs_by_subject_only、quota.f
 
 **背景：** 續接／分叉會把歷史複製到新檔，複製事件的時間戳完全相同、`sessionId` 被改成新檔名，檔名是隨機 UUID，所以不能用「時間最早」或路徑順序決定誰是原始檔。
 
-- [ ] 先查真實的重複檔案對（只看結構）：有沒有可辨認來源的欄位；沒有的話比較「檔案建立時間最早」與「被複製段之後自有事件的起點」兩種規則哪個穩定。結論寫進基準檔。最後的平手才用路徑。
-- [ ] 同一 `uuid` 只算一次，歸屬原始檔；花費去重改用同一個歸屬順序。沒有 `uuid` 的事件照舊。`build_runs` 仍吃完整事件。
-- [ ] 時間間隔用去重前的事件序列計算後再歸屬，續接處不遺失。
-- [ ] 沒有任何自有事件的檔案不算一個 session。原始檔的標題保留。
-- [ ] sub-agent 檔案（含 workflow 目錄）套用同一套去重。
-- [ ] 測試：歷史出現兩次只算一份；**續接檔排序在原始檔之前**時歸屬仍正確；完全複製的檔案不增加 session 數；續接檔多一筆新事件算一個 session 且只含新事件；複製的 sub-agent 檔時數與尖峰平行度不變；花費與 token 總額不變。
-- [ ] 量測（`--all`）：active、事件數、工具次數、session 數、sub-agent 時數。Commit。
+- [x] 先查真實的重複檔案對（只看結構）：有沒有可辨認來源的欄位；沒有的話比較「檔案建立時間最早」與「被複製段之後自有事件的起點」兩種規則哪個穩定。結論寫進基準檔。最後的平手才用路徑。
+- [x] 同一 `uuid` 只算一次，歸屬原始檔；花費去重改用同一個歸屬順序。沒有 `uuid` 的事件照舊。`build_runs` 仍吃完整事件。
+- [x] 時間間隔用去重前的事件序列計算後再歸屬，續接處不遺失。
+- [x] 沒有任何自有事件的檔案不算一個 session。原始檔的標題保留。
+- [x] sub-agent 檔案（含 workflow 目錄）套用同一套去重。
+- [x] 測試：歷史出現兩次只算一份；**續接檔排序在原始檔之前**時歸屬仍正確；完全複製的檔案不增加 session 數；續接檔多一筆新事件算一個 session 且只含新事件；複製的 sub-agent 檔時數與尖峰平行度不變；花費與 token 總額不變。
+- [x] 量測（`--all`）：active、事件數、工具次數、session 數、sub-agent 時數。Commit。
 
 ### Task 7: agent 時間以 `turn_duration` 為準
 
@@ -538,5 +538,7 @@ CC.select.burn.* / CC.select.runs.*   // 現有函式搬入；weekEta 移除
 - D1（Task 1）：價格表認不得的模型 id 換代號 `model-NN`，因為代理或雲端部署 id 可能帶公司名或帳號。
 - D4（Task 5）：`by_plugin_usage.tokens` 是四類 token 的總和（單一數字）；`by_hour_tokens`、`by_plugin_usage` 只放在 `session_days`。
 - D5（Task 5）：一個 repo 對到多個專案時，落地記到工作目錄最短的那個專案，避免重複計。
+- D6（Task 6）：原始檔只從內容判斷（sub-agent 目錄對得上 `sessionId` → 被完全包含的檔案 → 獨有事件起點最早 → 路徑），不用建檔時間。
+- D7（Task 6）：既有測試 `test_advisor_iteration_is_counted_once_across_duplicate_records` 的事件數期望 6 → 3，因為本 Task 要求複製事件只算一次；花費斷言不變。
 - D3（Task 1）：`--merge` 只有 `PATTERN=LABEL` 明寫的 label 保留；裸 pattern 是真實路徑的一部分，照樣換代號。
 - D2（Task 1）：不在內建清單的非 MCP 工具名換成 `tool-NN`；清單採白名單，新的內建工具會暫時顯示代號。
