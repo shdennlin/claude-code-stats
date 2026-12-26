@@ -191,6 +191,8 @@ pub struct QuotaReport {
     pub series: BTreeMap<String, Vec<Increment>>,
     pub resets: Vec<Reset>,
     pub promos: Vec<Promo>,
+    /// False when --project left some of the account's spending out of the report.
+    pub costs_complete: bool,
     pub notes: Vec<String>,
 }
 
@@ -206,20 +208,40 @@ const SAME_RESET_SEC: i64 = 3600;
 /// A fall of more than one point between two kept samples: (before, after, percent after).
 type Drop = (i64, i64, f64);
 
+/// Whether `rest[0]`, a reading below `prev` in the same window, was old news rather than a reset.
+fn is_stale(prev: &Sample, rest: &[&Sample]) -> bool {
+    let same = |x: &Sample| (x.reset - prev.reset).abs() <= SAME_RESET_SEC;
+    let s = rest[0];
+    if s.pct >= prev.pct || !same(s) {
+        return false;
+    }
+    let back = |x: &Sample| x.pct >= prev.pct - 1.0;
+    // climbed back soon after
+    let soon = rest[1..]
+        .iter()
+        .take_while(|next| next.t - s.t <= BOUNCE_SEC)
+        .any(|next| same(next) && next.pct > s.pct && back(next));
+    if soon {
+        return true;
+    }
+    // or stayed low for longer, then snapped back in one step: a real reset climbs back gradually
+    let mut low = s;
+    for next in rest[1..].iter().take_while(|next| same(next)) {
+        if !back(next) {
+            low = next;
+            continue;
+        }
+        return next.t - low.t <= BOUNCE_SEC && (prev.pct - low.pct) * 2.0 >= prev.pct - s.pct;
+    }
+    false
+}
+
 /// Drops expired windows and stale readings from one window's time-ordered samples.
 fn clean<'a>(samples: impl Iterator<Item = &'a Sample>) -> Vec<&'a Sample> {
     let live: Vec<&Sample> = samples.filter(|s| s.reset > s.t).collect();
     let mut kept: Vec<&Sample> = Vec::with_capacity(live.len());
     for (i, s) in live.iter().enumerate() {
-        let stale = kept.last().is_some_and(|prev| {
-            let same = |x: &Sample| (x.reset - prev.reset).abs() <= SAME_RESET_SEC;
-            s.pct < prev.pct
-                && same(s)
-                && live[i + 1..]
-                    .iter()
-                    .take_while(|next| next.t - s.t <= BOUNCE_SEC)
-                    .any(|next| same(next) && next.pct > s.pct && next.pct >= prev.pct - 1.0)
-        });
+        let stale = kept.last().is_some_and(|prev| is_stale(prev, &live[i..]));
         if !stale {
             kept.push(s);
         }
@@ -246,7 +268,8 @@ pub fn derive(samples: &[Sample]) -> QuotaReport {
         for pair in clean(samples.iter().filter(|s| s.w == w)).windows(2) {
             let (prev, cur) = (pair[0], pair[1]);
             let advanced = cur.reset - prev.reset > SAME_RESET_SEC;
-            let pct = if advanced {
+            // a reset time that moves before the old one passed, with no fall, is not a new window
+            let pct = if advanced && (cur.t >= prev.reset || cur.pct < prev.pct) {
                 cur.pct
             } else {
                 (cur.pct - prev.pct).max(0.0)
@@ -470,6 +493,34 @@ mod tests {
         let q = derive(&week(&[(0, 50.0), (5, 20.0), (10, 51.0)]));
         assert_eq!(pcts(&q, "week"), [1.0]);
         assert!(q.resets.is_empty());
+    }
+
+    #[test]
+    fn stale_reading_outlasting_the_bounce_window_is_not_recounted() {
+        let q = derive(&week(&[(0, 50.0), (10, 20.0), (45, 20.0), (50, 51.0)]));
+        assert_eq!(pcts(&q, "week"), [1.0]);
+    }
+
+    #[test]
+    fn a_reset_regained_gradually_stays_a_reset() {
+        let q = derive(&week(&[
+            (0, 50.0),
+            (10, 20.0),
+            (60, 30.0),
+            (100, 49.0),
+            (105, 51.0),
+        ]));
+        assert_eq!(pcts(&q, "week"), [0.0, 10.0, 19.0, 2.0]);
+    }
+
+    #[test]
+    fn reset_time_moving_mid_window_is_not_recounted() {
+        let q = derive(&[
+            s(Window::Week, 0, 50.0, R),
+            s(Window::Week, 10, 51.0, R),
+            s(Window::Week, 20, 52.0, R + 120),
+        ]);
+        assert_eq!(pcts(&q, "week"), [1.0, 1.0]);
     }
 
     #[test]

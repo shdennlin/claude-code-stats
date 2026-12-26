@@ -40,6 +40,11 @@ class QuotaRegression(unittest.TestCase):
         self.assertEqual(sum(i['pct'] for i in data['quota']['series']['week']), 5)
         self.assertEqual(len((self.home / ARCHIVE).read_text().splitlines()), 6)
 
+    def test_project_filter_marks_costs_incomplete(self):
+        self.write_live()
+        self.assertTrue(self.run_report()[0]['quota']['costs_complete'])
+        self.assertFalse(self.run_report('--project', 'p')[0]['quota']['costs_complete'])
+
     def test_missing_sources_still_builds(self):
         data, stderr = self.run_report()
         self.assertEqual(data['quota']['series'], {})

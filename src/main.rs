@@ -2770,7 +2770,10 @@ fn run() -> Result<()> {
         quota: (!args.no_quota && !args.anonymize)
             .then(dirs_home)
             .flatten()
-            .map(|home| quota::load(&home)),
+            .map(|home| quota::QuotaReport {
+                costs_complete: args.project.is_empty(),
+                ..quota::load(&home)
+            }),
     };
     for note in report.quota.iter().flat_map(|q| &q.notes) {
         eprintln!("warning: quota: {note}");

@@ -1888,7 +1888,16 @@ function weekTotal(quota, window, now, normalized) {
 
 // What 100% of a window is worth in API-equivalent dollars, promo removed. `rows` must cover all projects.
 function quotaValue(rows, quota, window) {
-  return windowEstimate(costHours(rows), quotaSeries(quota, window));
+  if (quota && quota.costs_complete === false) return null;
+  return windowEstimate(costHours(rows), coveredSeries(quota, window));
+}
+
+// The samples whose dollars can be in the report: --days / --from / --to cut the transcripts, not the quota.
+function coveredSeries(quota, window) {
+  const off = tzOffsetSec();
+  const day = d => Date.parse(d + 'T00:00:00Z') / 1000 - off;
+  const from = day(DATA.summary.earliest), to = day(DATA.summary.latest) + 86400;
+  return quotaSeries(quota, window).filter(i => i.t >= from && i.t < to);
 }
 
 // One entry per week between scheduled resets: percent burned (promo removed) and the estimated size of a week.
@@ -1896,11 +1905,11 @@ function quotaWeeks(rows, quota) {
   const series = quotaSeries(quota, 'week');
   if (!series.length) return [];
   const cuts = quota.resets.filter(r => r.kind === 'scheduled').map(r => r.t).sort((a, b) => a - b);
-  const hours = costHours(rows), weeks = [];
+  const hours = costHours(rows), covered = new Set(coveredSeries(quota, 'week')), weeks = [];
   let cut = 0, part = [];
   const flush = () => {
     if (!part.length) return;
-    const e = windowEstimate(hours, part);
+    const e = quota.costs_complete === false ? null : windowEstimate(hours, part.filter(i => covered.has(i)));
     weeks.push({from: part[0].t, burned: part.reduce((sum, i) => sum + i.norm, 0), usd: e && e.usd});
     part = [];
   };
@@ -2138,7 +2147,7 @@ function renderBurn() {
     }
     for (const [window, label] of [['week', 'Full week ≈'], ['5h', 'Full 5h window ≈']]) {
       const v = quotaValue(all, quota, window);
-      if (v) cards.appendChild(burnCard(label, '$' + fmtNum(v.usd, 0), 'estimate, promo removed, all recorded history'));
+      if (v) cards.appendChild(burnCard(label, '$' + fmtNum(v.usd, 0), 'estimate, promo removed, over the report’s date range'));
     }
   }
 
@@ -2151,7 +2160,7 @@ function renderBurn() {
     for (const w of weeks) {
       table.appendChild(el('tr', null, el('td', null, burnTime(w.from)),
         el('td', {class: 'num'}, pctText(w.burned)),
-        el('td', {class: 'num'}, w.usd ? '$' + fmtNum(w.usd, 0) : 'too little data')));
+        el('td', {class: 'num'}, w.usd ? '$' + fmtNum(w.usd, 0) : '—')));
     }
   }
 
@@ -2160,6 +2169,7 @@ function renderBurn() {
   else {
     if (!Object.keys(quota.series).length) notes.push('No quota samples found: dollars only. ' + quota.notes.join('; '));
     else notes.push('Gaps mean no quota sample was recorded. Estimates use only this machine’s transcripts, so usage elsewhere on the account makes them too low.');
+    if (quota.costs_complete === false) notes.push('No window estimate: this report was made with --project, so some spending is missing.');
     if (rows.length !== all.length) notes.push('Dollars follow the project filter; quota percentages are account-wide.');
   }
   document.getElementById('burn-note').textContent = notes.join(' ');

@@ -65,6 +65,13 @@ same(quotaValue([row('2026-10-01', {1: 46, 2: 50, 3: 500})], q, 'week'), {usd: 1
 assert.equal(quotaValue(rows, quota({week: [inc(local('01:10'), 49)]}), 'week'), null, 'too little to extrapolate from');
 assert.equal(quotaValue(rows, null, 'week'), null);
 
+// the estimate only trusts percent whose dollars are in the report (--days / --from / --to / --project)
+q = quota({week: [inc(at('2026-09-30T10:00:00+08:00'), 100), inc(local('01:10'), 80)]});
+same(quotaValue([row('2026-10-01', {1: 40})], q, 'week'), {usd: 50, pctSeen: 80}, 'outside the report range is ignored');
+q.costs_complete = false;
+assert.equal(quotaValue([row('2026-10-01', {1: 40})], q, 'week'), null);
+assert.equal(quotaWeeks([row('2026-10-01', {1: 40})], q)[0].usd, null);
+
 // ---- one row per week between scheduled resets ----
 q = quota({week: [inc(local('01:10'), 60), inc(local('02:10'), 30, 60), inc(local('03:10'), 30, 60)]},
   [{t: local('02:10'), kind: 'scheduled'}]);
