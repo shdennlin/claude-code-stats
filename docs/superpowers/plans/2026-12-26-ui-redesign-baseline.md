@@ -170,3 +170,10 @@
 ### Task 16：夏令時間
 
 `--tz local` 改成每個時間戳用當下的 offset。本機時區沒有夏令時間，快照上 `local`、`+08:00`、`TZ=Asia/Taipei` 三者輸出完全相同（零欄位差異）；行為差異由 `tests/tz_regression.py`（`TZ=America/New_York`）驗證。掃描時間 10.2–11.2 s，無變化。
+
+### Task 17：選取與聚合純函式（`scripts/measure_select.cjs`）
+
+| 項目 | 舊版公式 | 新版 |
+|---|---|---|
+| 全選的 Avg/day | 10.80 h（session 加總 ÷ 天數） | 5.07 h（union ÷ 天數） |
+| 單一專案的平行度 | 120 個專案中 119 個小於 1（分母用了全部專案的 union） | 中位數 1.25，最小 1.00 |

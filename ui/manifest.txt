@@ -1,6 +1,13 @@
 # Files spliced into ui/index.html by build.rs, in this order.
 styles/legacy.css
 js/core/payload.js
+js/core/format.js
+js/core/filters.js
+js/select/time.js
+js/select/breakdown.js
+js/select/rhythm.js
+js/select/export.js
+js/select/burn.js
 js/legacy/data.js
 js/legacy/helpers.js
 js/legacy/init.js

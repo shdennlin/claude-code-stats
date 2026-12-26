@@ -449,10 +449,10 @@ CC.select.export.filtered(data, F) -> 與現行匯出相同結構
 CC.select.burn.* / CC.select.runs.*   // 現有函式搬入；weekEta 移除
 ```
 
-- [ ] 視窗推估（`CC.select.burn`）納入相鄰非 gapped 樣本之間所有小時的花費；不完整的週要標示、日期帶年份。各一個測試。
-- [ ] `unionSec` 只由篩選後專案的 `activity` 聯集；`parallel = sumSec / unionSec`（0 時 `null`）；`avgPerDaySec = unionSec / 日曆天數`。
-- [ ] 測試：只選一專案時平行度 ≥ 1；重疊的兩專案 union 等於一份、Avg/day ≤ 24h；合併規則不重複計；某星期出現 2 次共 6 小時 → 平均 3；今天未過完時前期比到同一時刻；前期超出 `scan_from` → `null`；share 加總 100%；沒有樣本是 `null`；匯出結構與改動前相同。
-- [ ] 量測：單一專案的平行度、全選的 Avg/day 改前改後。Commit。
+- [x] 視窗推估（`CC.select.burn`）納入相鄰非 gapped 樣本之間所有小時的花費；不完整的週要標示、日期帶年份。各一個測試。
+- [x] `unionSec` 只由篩選後專案的 `activity` 聯集；`parallel = sumSec / unionSec`（0 時 `null`）；`avgPerDaySec = unionSec / 日曆天數`。
+- [x] 測試：只選一專案時平行度 ≥ 1；重疊的兩專案 union 等於一份、Avg/day ≤ 24h；合併規則不重複計；某星期出現 2 次共 6 小時 → 平均 3；今天未過完時前期比到同一時刻；前期超出 `scan_from` → `null`；share 加總 100%；沒有樣本是 `null`；匯出結構與改動前相同。
+- [x] 量測：單一專案的平行度、全選的 Avg/day 改前改後。Commit。
 
 ### Task 18: 內嵌套件
 
