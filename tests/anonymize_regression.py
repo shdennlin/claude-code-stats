@@ -73,6 +73,9 @@ class Anonymize(unittest.TestCase):
         self.assertLessEqual({r['project'] for r in d['runs']}, projects)
         self.assertEqual({a['project'] for a in d['activity']}, projects)
         self.assertEqual({a['project'] for a in d['agent_activity']}, projects)
+        self.assertLessEqual({b['project'] for b in d['by_branch']}, projects)
+        self.assertEqual({k for s in d['session_days'] for k in s.get('by_skill_usage', {})},
+                         {s['name'] for s in d['by_skill']})
         plugins = {k for s in d['session_days'] for k in s.get('by_plugin_usage', {})}
         self.assertEqual(plugins, {p['name'] for p in d['by_plugin']})
         skill = d['by_skill'][0]['name']

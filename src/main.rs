@@ -709,6 +709,8 @@ struct SessionStat {
     by_hour_tokens: Vec<u64>, // 24, all token categories per scan-tz hour of the event
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     by_plugin_usage: BTreeMap<String, Usage>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    by_skill_usage: BTreeMap<String, Usage>,
 }
 
 #[derive(Debug, Default, Serialize, Clone)]
@@ -716,6 +718,14 @@ struct Usage {
     messages: u64,
     cost_usd: f64,
     tokens: u64,
+}
+
+impl Usage {
+    fn add(&mut self, e: &Event) {
+        self.messages += 1;
+        self.cost_usd += e.cost_usd;
+        self.tokens += e.tokens.total();
+    }
 }
 
 /// When one project was active on one day: merged [start, end] minutes of that scan-tz day.
@@ -985,10 +995,13 @@ fn build_session_days(
         day.by_hour_cost[event_hour] += e.cost_usd;
         day.by_hour_tokens[event_hour] += e.tokens.total();
         if let Some(plugin) = &e.plugin {
-            let usage = day.by_plugin_usage.entry(plugin.clone()).or_default();
-            usage.messages += 1;
-            usage.cost_usd += e.cost_usd;
-            usage.tokens += e.tokens.total();
+            day.by_plugin_usage
+                .entry(plugin.clone())
+                .or_default()
+                .add(e);
+        }
+        if let Some(skill) = &e.skill {
+            day.by_skill_usage.entry(skill.clone()).or_default().add(e);
         }
         let seen = spans.entry(key).or_insert((e.dt_utc, e.dt_utc));
         *seen = (seen.0.min(e.dt_utc), seen.1.max(e.dt_utc));
@@ -1170,6 +1183,7 @@ struct NamedCount {
 
 #[derive(Debug, Default, Serialize, Clone)]
 struct BranchStat {
+    project: String,
     name: String,
     active_sec: u64,
     sessions: u64,
@@ -2499,7 +2513,8 @@ fn run() -> Result<()> {
     let mut by_mcp_server: BTreeMap<String, u64> = BTreeMap::new();
     let mut by_content: BTreeMap<String, u64> = BTreeMap::new();
     let mut by_stop_reason: BTreeMap<String, u64> = BTreeMap::new();
-    let mut by_branch: BTreeMap<String, BranchStat> = BTreeMap::new();
+    // keyed by (project, branch): every repo has its own "main"
+    let mut by_branch: BTreeMap<(String, String), BranchStat> = BTreeMap::new();
 
     let mut grand_active = 0u64;
     let mut grand_total = 0u64;
@@ -2869,6 +2884,7 @@ fn run() -> Result<()> {
             by_model: sess_by_model_attr,
             by_hour_tokens: Vec::new(),
             by_plugin_usage: BTreeMap::new(),
+            by_skill_usage: BTreeMap::new(),
         });
 
         session_days.extend(build_session_days(
@@ -2908,7 +2924,9 @@ fn run() -> Result<()> {
         }
         // merge sess_by_branch into global by_branch (one session counted per branch touched)
         for (br, (a_sec, msgs, tks, cst)) in &sess_by_branch {
-            let bs = by_branch.entry(br.clone()).or_insert_with(|| BranchStat {
+            let key = (project_name.clone(), br.clone());
+            let bs = by_branch.entry(key).or_insert_with(|| BranchStat {
+                project: project_name.clone(),
                 name: br.clone(),
                 ..Default::default()
             });

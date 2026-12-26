@@ -381,8 +381,8 @@ by_branch[].project、runs[].dur_source、runs_git.prs_by_subject_only、quota.f
 
 **Files:** Modify `src/main.rs`（`BranchStat`, `by_branch`, `SessionDay`）, `src/anonymize.rs`
 
-- [ ] `by_branch[].project`，鍵為（專案, 分支）；`session_days[].by_skill_usage`（原 `by_skill` 不變）。
-- [ ] 測試：兩專案的 `main` 是兩列；區間 skill 花費加總正確；merge 規則併專案時同名分支合併；匿名化不外洩。量測列數。Commit。
+- [x] `by_branch[].project`，鍵為（專案, 分支）；`session_days[].by_skill_usage`（原 `by_skill` 不變）。
+- [x] 測試：兩專案的 `main` 是兩列；區間 skill 花費加總正確；merge 規則併專案時同名分支合併；匿名化不外洩。量測列數。Commit。
 
 ### Task 12: 未歸屬花費
 

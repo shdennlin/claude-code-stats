@@ -141,3 +141,7 @@
 ### Task 10：回覆數
 
 新增 `replies`（模型回覆數，`<synthetic>` 不算）。`messages` 不變：1,758,414 個事件對 252,886 則回覆（6.95 行／則）。每日、session、專案、session-day 加總都等於總數。三個 CSV 在最後多一欄。
+
+### Task 11：分支用「專案＋分支」，skill 花費按天
+
+`by_branch` 列數 469 → 658（同名分支依專案拆開），花費總和不變。`session_days[].by_skill_usage` 為新增欄位。舊版畫面仍按分支名合併顯示，新的組成頁（Task 23）才用專案鍵。

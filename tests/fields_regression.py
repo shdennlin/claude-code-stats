@@ -99,5 +99,36 @@ class Fields(unittest.TestCase):
         self.assertEqual(self.report('--all', '--no-git')['landed_daily'], [])
 
 
+class BranchesAndSkills(unittest.TestCase):
+    def report(self, *extra):
+        with tempfile.TemporaryDirectory(prefix='cc-stats-branch-') as tmp:
+            base = Path(tmp)
+            for name, day in (('one', 5), ('two', 6)):
+                t = Transcript(f'sess-{name}', f'/fixture/{name}', 'main')
+                t.reply(at(day, 1, 0), f'm-{name}', attribution={'attributionSkill': 'sk'})
+                t.reply(at(day, 1, 5), f'n-{name}')
+                t.write(base / 'projects' / name / f'sess-{name}.jsonl')
+            subprocess.run([str(BIN), '--no-quota', '--no-git', '--dir', str(base / 'projects'),
+                            '--out', str(base / 'out'), '--all', '--tz', '+08:00', '--format', 'json',
+                            *extra], capture_output=True, text=True, check=True)
+            return json.loads((base / 'out/data.json').read_text())
+
+    def test_the_same_branch_name_in_two_projects_is_two_rows(self):
+        rows = self.report()['by_branch']
+        self.assertEqual(sorted((b['project'], b['name']) for b in rows),
+                         [('/fixture/one', 'main'), ('/fixture/two', 'main')])
+
+    def test_merging_projects_merges_their_branches(self):
+        rows = self.report('--merge', 'fixture=both')['by_branch']
+        self.assertEqual([(b['project'], b['name'], b['messages']) for b in rows], [('both', 'main', 4)])
+
+    def test_skill_cost_can_be_summed_for_any_day_range(self):
+        d = self.report()
+        day = [s['by_skill_usage']['sk'] for s in d['session_days'] if s['date'] == '2026-10-05']
+        self.assertEqual((sum(u['messages'] for u in day), sum(u['tokens'] for u in day)), (1, 21700))
+        total = sum(s.get('by_skill_usage', {}).get('sk', {}).get('cost_usd', 0) for s in d['session_days'])
+        self.assertAlmostEqual(total, d['by_skill'][0]['cost_usd'])
+
+
 if __name__ == '__main__':
     unittest.main()

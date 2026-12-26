@@ -298,6 +298,7 @@ pub(crate) fn anonymize(r: &mut Report, keep_projects: BTreeSet<String>) {
         s.name = n.server(&s.name);
     }
     for b in &mut r.by_branch {
+        b.project = n.project(&b.project);
         b.name = n.branch(&b.name);
     }
     for m in &mut r.by_model {
@@ -328,6 +329,7 @@ pub(crate) fn anonymize(r: &mut Report, keep_projects: BTreeSet<String>) {
         rekey(&mut s.by_mcp_server, |k| n.server(k));
         rekey(&mut s.by_branch, |k| n.branch(k));
         rekey(&mut s.by_plugin_usage, |k| n.plugin.get(k));
+        rekey(&mut s.by_skill_usage, |k| n.skill(k));
     }
     for a in &mut r.activity {
         a.project = n.project(&a.project);
