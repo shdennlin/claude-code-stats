@@ -133,6 +133,7 @@ weeks to keep history that Syrtis may drop. Silences over 2 hours are left empty
 
 | Concept | How |
 |---|---|
+| **Unattributed** | Claude Code's own session total (`cost-state`) minus what the session's and its subagents' assistant lines add up to, when positive — calls such as compaction summaries write no line. Only for sessions that share no history with another file and lie wholly inside the scan window. Listed separately, never added to `cost_usd`, so costs are a lower bound. |
 | **Active time (sum)** | Sum of gaps ≤ `--gap` minutes (default 15) between consecutive messages, per session. Parallel sessions double-counted. |
 | **Active time (union)** | Wall-clock union of all sessions' gaps per day (parallel sessions deduped). The truer "you were really in front of the laptop" number. |
 | **Parallelism** | `sum / union`. 1.0× = sequential; higher = you ran multiple Claude Code sessions in parallel. |

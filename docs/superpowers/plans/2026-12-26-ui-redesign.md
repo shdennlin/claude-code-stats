@@ -390,10 +390,10 @@ by_branch[].project、runs[].dur_source、runs_git.prs_by_subject_only、quota.f
 
 **背景：** `cost-state` 紀錄有 Claude Code 自己算的 `totalCostUSD`、`modelUsage`、web search 次數；compaction 摘要等呼叫不會寫成 assistant usage。
 
-- [ ] 先查紀錄結構與語意（是否累積、同檔多筆取哪一筆、是否含 sub-agent）。查不清楚就在基準檔寫明並停用本項（值為 0、畫面不顯示），繼續後面的 Task。
-- [ ] 只對沒有與其他檔共用事件的 session：`unattributed = max(0, recorded - 我們算的)`，記在該 session 最後一天。分叉／續接的 session 不算。`cost_usd` 意義不變，未歸屬另列。
-- [ ] 測試：少算時出現差額、多算時為 0、分叉 session 略過、沒有紀錄時為 0。
-- [ ] 畫面列名「Unattributed (recorded by Claude Code, not in transcripts)」；視窗推估不納入，註記「下限」。量測全體比例。Commit。
+- [x] 先查紀錄結構與語意（是否累積、同檔多筆取哪一筆、是否含 sub-agent）。查不清楚就在基準檔寫明並停用本項（值為 0、畫面不顯示），繼續後面的 Task。
+- [x] 只對沒有與其他檔共用事件的 session：`unattributed = max(0, recorded - 我們算的)`，記在該 session 最後一天。分叉／續接的 session 不算。`cost_usd` 意義不變，未歸屬另列。
+- [x] 測試：少算時出現差額、多算時為 0、分叉 session 略過、沒有紀錄時為 0。
+- [x] 畫面列名「Unattributed (recorded by Claude Code, not in transcripts)」；視窗推估不納入，註記「下限」。量測全體比例。Commit。
 
 ### Task 13: 未計價模型
 

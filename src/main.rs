@@ -18,7 +18,9 @@ mod anonymize;
 mod git_outcomes;
 mod payload;
 mod quota;
+mod reconcile;
 mod scan;
+use scan::Transcript;
 
 const REPORT_HTML_TEMPLATE: &str = include_str!(concat!(env!("OUT_DIR"), "/report.html"));
 
@@ -692,6 +694,8 @@ struct SessionStat {
     replies: u64, // model responses (`messages` counts transcript lines)
     tokens: Tokens,
     cost_usd: f64,
+    /// Recorded by Claude Code but in no transcript line; not part of `cost_usd`.
+    unattributed_usd: f64,
     models: Vec<String>,
     by_hour: Vec<u64>,                              // 24, active_sec
     by_hour_output: Vec<u64>, // 24, output tokens per scan-tz hour of the event
@@ -768,7 +772,7 @@ struct SessionDay {
 /// (file dates do not survive backups): a subagent file sitting under the session it names comes
 /// first; then a file that is wholly contained in others (the history before anyone resumed it);
 /// then the file whose own events start earliest. Path order breaks what is left.
-fn deduplicate_events(sessions: &mut [(PathBuf, SessionMeta, Vec<Event>)]) {
+fn deduplicate_events(sessions: &mut [Transcript]) -> HashSet<usize> {
     let mut files_with: HashMap<&str, (usize, bool)> = HashMap::new(); // uuid -> (last file, shared)
     for (si, (_, _, events)) in sessions.iter().enumerate() {
         for id in events.iter().filter_map(|e| e.uuid.as_deref()) {
@@ -778,6 +782,16 @@ fn deduplicate_events(sessions: &mut [(PathBuf, SessionMeta, Vec<Event>)]) {
             }
         }
     }
+    let shares: HashSet<usize> = sessions
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, _, events))| {
+            events
+                .iter()
+                .any(|e| e.uuid.as_deref().is_some_and(|id| files_with[id].1))
+        })
+        .map(|(si, _)| si)
+        .collect();
     let mut order: Vec<usize> = (0..sessions.len()).collect();
     order.sort_by_cached_key(|&si| {
         let (path, meta, events) = &sessions[si];
@@ -816,6 +830,7 @@ fn deduplicate_events(sessions: &mut [(PathBuf, SessionMeta, Vec<Event>)]) {
             copied.into_iter().for_each(|ei| events[ei].copied = true);
         }
     }
+    shares
 }
 
 // Retain every event for activity/tool metrics, but charge API usage only once.
@@ -1172,6 +1187,8 @@ struct Summary {
     avg_active_per_day_h: f64,
     tokens: Tokens,
     cost_usd: f64,
+    /// Recorded by Claude Code but in no transcript line; not part of `cost_usd`.
+    unattributed_usd: f64,
     cache_hit_rate: f64,
 }
 
@@ -1476,6 +1493,7 @@ fn parse_event(v: &Value) -> Option<Event> {
 struct SessionMeta {
     cwd: String,
     session_id: Option<String>, // as recorded in the transcript; a copied subagent file keeps it
+    recorded_cost: Option<f64>, // the largest `cost-state` total: the records are cumulative
     ai_title: Option<String>,
     custom_title: Option<String>,
 }
@@ -1486,6 +1504,7 @@ fn process_jsonl(path: &Path) -> Option<(SessionMeta, Vec<Event>)> {
     let mut events = Vec::new();
     let mut cwd: Option<String> = None;
     let mut session_id: Option<String> = None;
+    let mut recorded_cost: Option<f64> = None;
     let mut ai_title: Option<String> = None;
     let mut custom_title: Option<String> = None;
     for line in reader.lines().flatten() {
@@ -1505,6 +1524,11 @@ fn process_jsonl(path: &Path) -> Option<(SessionMeta, Vec<Event>)> {
             session_id = v.get("sessionId").and_then(Value::as_str).map(String::from);
         }
         let typ = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
+        if typ == "cost-state" {
+            if let Some(c) = v.get("totalCostUSD").and_then(Value::as_f64) {
+                recorded_cost = Some(recorded_cost.map_or(c, |best: f64| best.max(c)));
+            }
+        }
         if typ == "ai-title" {
             if let Some(t) = v.get("aiTitle").and_then(|x| x.as_str()) {
                 ai_title = Some(t.to_string());
@@ -1523,6 +1547,7 @@ fn process_jsonl(path: &Path) -> Option<(SessionMeta, Vec<Event>)> {
         SessionMeta {
             cwd: cwd.unwrap_or_default(),
             session_id,
+            recorded_cost,
             ai_title,
             custom_title,
         },
@@ -2496,8 +2521,9 @@ fn run() -> Result<()> {
     }
 
     let mut loaded = scan::scan(&projects_dir, scan::thread_count());
-    deduplicate_events(&mut loaded);
+    let shared = deduplicate_events(&mut loaded);
     deduplicate_usage(&mut loaded);
+    let unattributed = reconcile::unattributed(&loaded, &shared, (from, to));
 
     // Per-project aggregates
     let mut projects: BTreeMap<String, ProjectStat> = BTreeMap::new();
@@ -2870,6 +2896,7 @@ fn run() -> Result<()> {
             replies: sess_replies,
             tokens: sess_tokens,
             cost_usd: sess_cost,
+            unattributed_usd: unattributed.get(&jsonl_path).copied().unwrap_or(0.0),
             models: sess_models.into_keys().collect(),
             by_hour: sess_by_hour.to_vec(),
             by_hour_output: sess_by_hour_output.to_vec(),
@@ -2887,11 +2914,12 @@ fn run() -> Result<()> {
             by_skill_usage: BTreeMap::new(),
         });
 
-        session_days.extend(build_session_days(
-            sessions.last().unwrap(),
-            &events,
-            &intervals,
-        ));
+        let mut slices = build_session_days(sessions.last().unwrap(), &events, &intervals);
+        // the record has no date: the shortfall goes on the session's last day
+        if let Some(last) = slices.last_mut() {
+            last.session.unattributed_usd = sessions.last().map_or(0.0, |s| s.unattributed_usd);
+        }
+        session_days.extend(slices);
 
         // project aggregate
         let p = projects
@@ -3052,6 +3080,7 @@ fn run() -> Result<()> {
         },
         tokens: grand_tokens,
         cost_usd: grand_cost,
+        unattributed_usd: sessions.iter().map(|s| s.unattributed_usd).sum(),
         cache_hit_rate,
     };
 

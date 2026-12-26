@@ -57,5 +57,6 @@ jobs:
           python3 tests/scan_regression.py
           node tests/payload.cjs
           python3 tests/fields_regression.py
+          python3 tests/reconcile_regression.py
           node tests/runs_view.cjs
           node tests/burn_view.cjs

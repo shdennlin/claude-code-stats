@@ -145,3 +145,9 @@
 ### Task 11：分支用「專案＋分支」，skill 花費按天
 
 `by_branch` 列數 469 → 658（同名分支依專案拆開），花費總和不變。`session_days[].by_skill_usage` 為新增欄位。舊版畫面仍按分支名合併顯示，新的組成頁（Task 23）才用專案鍵。
+
+### Task 12：未歸屬花費
+
+**`cost-state` 查證**：1,912 個主 session 檔有紀錄（sub-agent 檔沒有）；`sessionId` 都等於檔名；同檔多筆時 `totalCostUSD` 遞增（1,902／1,912，10 個有下降）→ 取最大值；紀錄沒有時間戳；總額包含 sub-agent（有 sub-agent 的 session：只算主檔 0.55，加上 sub-agent 0.94）。
+
+**結果**：701 個 session（共 6,622）有差額，合計為已歸屬花費的 4.0%。多算超過 5% 的 session 只有 4 個。不符條件（共用歷史、超出掃描區間）的不計。
