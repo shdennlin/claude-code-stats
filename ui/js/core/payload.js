@@ -1,7 +1,8 @@
 // Unpacks the data build step embeds in the report (see src/payload.rs).
 var CC = globalThis.CC || (globalThis.CC = {});
 CC.payload = {
-  INTERNED: { session_days: ['project', 'session_id', 'title', 'file'], runs: ['project', 'trigger'] },
+  INTERNED: { session_days: ['project', 'session_id', 'title', 'file'], runs: ['project', 'trigger'],
+    activity: ['project', 'date'], landed_daily: ['project', 'date'] },
   supported: () => typeof DecompressionStream === 'function',
   async inflate(b64) {
     const text = atob(b64);

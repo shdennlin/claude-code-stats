@@ -681,6 +681,35 @@ struct SessionStat {
     by_stop_reason: BTreeMap<String, u64>, // reason -> count
     by_branch: BTreeMap<String, SessionBranchAttr>, // branch -> {active_sec, msgs, tokens, cost}
     by_model: BTreeMap<String, SessionModelAttr>, // model -> {msgs, tokens, cost}
+    // Filled on the per-day slices only.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    by_hour_tokens: Vec<u64>, // 24, all token categories per scan-tz hour of the event
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    by_plugin_usage: BTreeMap<String, Usage>,
+}
+
+#[derive(Debug, Default, Serialize, Clone)]
+struct Usage {
+    messages: u64,
+    cost_usd: f64,
+    tokens: u64,
+}
+
+/// When one project was active on one day: merged [start, end] minutes of that scan-tz day.
+#[derive(Debug, Serialize)]
+struct Activity {
+    date: String,
+    project: String,
+    intervals: Vec<(i64, i64)>,
+}
+
+#[derive(Debug, Serialize)]
+struct LandedDay {
+    date: String,
+    project: String,
+    prs: u64,
+    other_merges: u64,
+    commits: u64,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -848,6 +877,7 @@ fn build_session_days(
         by_hour_output: vec![0; 24],
         by_hour_cost: vec![0.0; 24],
         by_weekday: vec![0; 7],
+        by_hour_tokens: vec![0; 24],
         ..Default::default()
     };
     // Formatting a timestamp is slow: keep each day's first and last event and format those once.
@@ -858,6 +888,13 @@ fn build_session_days(
         let event_hour = e.dt_utc.with_timezone(tz()).hour() as usize;
         day.by_hour_output[event_hour] += e.tokens.output;
         day.by_hour_cost[event_hour] += e.cost_usd;
+        day.by_hour_tokens[event_hour] += e.tokens.total();
+        if let Some(plugin) = &e.plugin {
+            let usage = day.by_plugin_usage.entry(plugin.clone()).or_default();
+            usage.messages += 1;
+            usage.cost_usd += e.cost_usd;
+            usage.tokens += e.tokens.total();
+        }
         let seen = spans.entry(key).or_insert((e.dt_utc, e.dt_utc));
         *seen = (seen.0.min(e.dt_utc), seen.1.max(e.dt_utc));
         day.messages += 1;
@@ -1007,6 +1044,7 @@ struct WeekdayStat {
 #[derive(Debug, Default, Serialize)]
 struct Summary {
     generated_at: String,
+    scan_from: Option<String>, // earlier history was not loaded
     gap_threshold_min: u64,
     tz_offset: String,
     default_window_days: i64,
@@ -1065,6 +1103,8 @@ struct Report {
     runs_weekly_total: Vec<WeeklyTotal>, // week: agent hours, wall-clock hours, parallelism, what landed
     runs_heat: Vec<HeatCell>, // weekday x local hour: when agents work, and how many at once
     runs_git: git_outcomes::GitSummary, // which repos and authors the merge/commit counts cover
+    activity: Vec<Activity>,
+    landed_daily: Vec<LandedDay>, // empty with --no-git
     #[serde(skip_serializing_if = "Option::is_none")]
     quota: Option<quota::QuotaReport>, // account-wide: ignores --project / --from / --to
 }
@@ -1365,6 +1405,48 @@ fn within_range(d: &str, from: &Option<NaiveDate>, to: &Option<NaiveDate>) -> bo
         }
     }
     true
+}
+
+/// Project activity cut at local midnight, merged, and rounded to whole minutes.
+fn activity(
+    by_start_day: &BTreeMap<(String, String), Vec<(DateTime<Utc>, DateTime<Utc>)>>,
+    tz: &FixedOffset,
+    window: (Option<NaiveDate>, Option<NaiveDate>),
+) -> Vec<Activity> {
+    const DAY: i64 = 86_400;
+    let offset = tz.local_minus_utc() as i64;
+    let mut days: BTreeMap<(i64, &str), Vec<(i64, i64)>> = BTreeMap::new();
+    for ((project, _), intervals) in by_start_day {
+        for (start, end) in intervals {
+            let (mut at, end) = (start.timestamp() + offset, end.timestamp() + offset);
+            while at < end {
+                let day = at.div_euclid(DAY);
+                let stop = end.min((day + 1) * DAY);
+                days.entry((day, project))
+                    .or_default()
+                    .push((at - day * DAY, stop - day * DAY));
+                at = stop;
+            }
+        }
+    }
+    days.into_iter()
+        .filter_map(|((day, project), seconds)| {
+            let date = DateTime::from_timestamp(day * DAY, 0)?.date_naive();
+            if window.0.is_some_and(|f| date < f) || window.1.is_some_and(|t| date > t) {
+                return None;
+            }
+            let intervals: Vec<(i64, i64)> = merge_intervals(seconds)
+                .into_iter()
+                .map(|(a, b)| ((a + 30) / 60, (b + 30) / 60))
+                .filter(|(a, b)| b > a)
+                .collect();
+            (!intervals.is_empty()).then(|| Activity {
+                date: date.to_string(),
+                project: project.to_string(),
+                intervals,
+            })
+        })
+        .collect()
 }
 
 fn compute_union(mut ivs: Vec<(DateTime<Utc>, DateTime<Utc>)>) -> u64 {
@@ -2497,6 +2579,8 @@ fn run() -> Result<()> {
             by_stop_reason: sess_by_stop,
             by_branch: sess_by_branch_serial,
             by_model: sess_by_model_attr,
+            by_hour_tokens: Vec::new(),
+            by_plugin_usage: BTreeMap::new(),
         });
 
         session_days.extend(build_session_days(
@@ -2601,12 +2685,12 @@ fn run() -> Result<()> {
         }
     }
     // per-(project, day) union -> attach to daily.union_by_project AND ProjectStat.active_sec_union
-    for ((proj, dk), ivs) in intervals_by_proj_day {
-        let u = compute_union(ivs);
-        if let Some(d) = daily.get_mut(&dk) {
+    for ((proj, dk), ivs) in &intervals_by_proj_day {
+        let u = compute_union(ivs.clone());
+        if let Some(d) = daily.get_mut(dk) {
             d.union_by_project.insert(proj.clone(), u);
         }
-        if let Some(p) = projects.get_mut(&proj) {
+        if let Some(p) = projects.get_mut(proj) {
             p.active_sec_union += u;
         }
     }
@@ -2634,6 +2718,7 @@ fn run() -> Result<()> {
             .with_timezone(tz())
             .format("%Y-%m-%d %H:%M:%S")
             .to_string(),
+        scan_from: from.map(|d| d.to_string()),
         gap_threshold_min: args.gap,
         tz_offset: tz().to_string(),
         default_window_days: args.default_window_days,
@@ -2734,6 +2819,18 @@ fn run() -> Result<()> {
         runs_weekly: Vec::new(),
         runs_weekly_total: weekly_totals(&run_builds, &sub_work, tz(), &outcomes),
         runs_heat: heatmap(&working_threads(&run_builds, &sub_work), tz()),
+        activity: activity(&intervals_by_proj_day, tz(), (from, to)),
+        landed_daily: outcomes
+            .daily
+            .into_iter()
+            .map(|((date, project), o)| LandedDay {
+                date,
+                project,
+                prs: o.merged_prs,
+                other_merges: o.other_merges,
+                commits: o.commits,
+            })
+            .collect(),
         runs_git: outcomes.summary,
         runs: Vec::new(),
         quota: (!args.no_quota && !args.anonymize)

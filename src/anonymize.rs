@@ -327,6 +327,13 @@ pub(crate) fn anonymize(r: &mut Report, keep_projects: BTreeSet<String>) {
         rekey(&mut s.by_tool, |k| n.tool(k));
         rekey(&mut s.by_mcp_server, |k| n.server(k));
         rekey(&mut s.by_branch, |k| n.branch(k));
+        rekey(&mut s.by_plugin_usage, |k| n.plugin.get(k));
+    }
+    for a in &mut r.activity {
+        a.project = n.project(&a.project);
+    }
+    for day in &mut r.landed_daily {
+        day.project = n.project(&day.project);
     }
     for day in &mut r.daily {
         rekey(&mut day.by_project, |k| n.project(k));

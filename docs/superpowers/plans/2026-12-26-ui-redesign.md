@@ -322,8 +322,8 @@ by_branch[].project、runs[].dur_source、runs_git.prs_by_subject_only、quota.f
 
 **Files:** Modify `src/main.rs`, `src/git_outcomes.rs`, `src/payload.rs`, `src/anonymize.rs`；Test `tests/fields_regression.py`
 
-- [ ] 實作 `scan_from`、`by_hour_tokens`、`by_plugin_usage`、`activity`、`landed_daily`。
-- [ ] 測試（數值寫死於 fixture）：同時段 session 的 `activity` 合併；跨午夜切兩天；`by_hour_tokens` 總和等於當天 token；plugin 可按天加總；PR merge 出現在對應日期；`--no-git` 為 `[]`；匿名化測試涵蓋新欄位。Commit。
+- [x] 實作 `scan_from`、`by_hour_tokens`、`by_plugin_usage`、`activity`、`landed_daily`。
+- [x] 測試（數值寫死於 fixture）：同時段 session 的 `activity` 合併；跨午夜切兩天；`by_hour_tokens` 總和等於當天 token；plugin 可按天加總；PR merge 出現在對應日期；`--no-git` 為 `[]`；匿名化測試涵蓋新欄位。Commit。
 
 ### Task 6: 複製的事件去重
 
@@ -536,5 +536,7 @@ CC.select.burn.* / CC.select.runs.*   // 現有函式搬入；weekEta 移除
 ## 決策紀錄
 
 - D1（Task 1）：價格表認不得的模型 id 換代號 `model-NN`，因為代理或雲端部署 id 可能帶公司名或帳號。
+- D4（Task 5）：`by_plugin_usage.tokens` 是四類 token 的總和（單一數字）；`by_hour_tokens`、`by_plugin_usage` 只放在 `session_days`。
+- D5（Task 5）：一個 repo 對到多個專案時，落地記到工作目錄最短的那個專案，避免重複計。
 - D3（Task 1）：`--merge` 只有 `PATTERN=LABEL` 明寫的 label 保留；裸 pattern 是真實路徑的一部分，照樣換代號。
 - D2（Task 1）：不在內建清單的非 MCP 工具名換成 `tool-NN`；清單採白名單，新的內建工具會暫時顯示代號。

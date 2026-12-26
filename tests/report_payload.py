@@ -4,7 +4,8 @@ import gzip
 import json
 import re
 
-INTERNED = {'session_days': ('project', 'session_id', 'title', 'file'), 'runs': ('project', 'trigger')}
+INTERNED = {'session_days': ('project', 'session_id', 'title', 'file'), 'runs': ('project', 'trigger'),
+            'activity': ('project', 'date'), 'landed_daily': ('project', 'date')}
 
 
 def decode(html):

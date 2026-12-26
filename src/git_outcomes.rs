@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Landings and commits counted in one week.
+/// Landings and commits counted in one day or one week.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct WeekOutcome {
     pub commits: u64,
@@ -30,6 +30,9 @@ pub struct GitSummary {
 #[derive(Default)]
 pub struct Outcomes {
     pub weekly: BTreeMap<String, WeekOutcome>,
+    /// (date, project) -> what landed that day. A repo behind several projects is credited to the one
+    /// with the shortest working directory, so nothing is counted twice.
+    pub daily: BTreeMap<(String, String), WeekOutcome>,
     /// Projects whose working directory is inside a git repo: the agent hours that can be compared
     /// with the counts above.
     pub tracked: BTreeSet<String>,
@@ -88,8 +91,8 @@ pub fn landing(subject: &str, parents: usize) -> Option<Landing> {
     (parents >= 2 && !is_sync_merge(subject)).then_some(Landing::Merge)
 }
 
-/// Week (Monday, in `tz`) of an RFC 3339 timestamp, or None if it is unreadable or outside the window.
-fn week_of(
+/// Day (in `tz`) of an RFC 3339 timestamp, or None if it is unreadable or outside the window.
+fn day_of(
     ts: &str,
     tz: &FixedOffset,
     from: Option<NaiveDate>,
@@ -102,7 +105,7 @@ fn week_of(
     if from.is_some_and(|f| day < f) || to.is_some_and(|t| day > t) {
         return None;
     }
-    Some(super::week_start(&day.format("%Y-%m-%d").to_string()))
+    Some(day.format("%Y-%m-%d").to_string())
 }
 
 /// Add the non-merge commits in `log` (`sha US email US author-date` per line) written by `authors`.
@@ -113,7 +116,7 @@ pub fn tally_commits(
     seen: &mut HashSet<String>,
     window: (Option<NaiveDate>, Option<NaiveDate>),
     tz: &FixedOffset,
-    weekly: &mut BTreeMap<String, WeekOutcome>,
+    days: &mut BTreeMap<String, WeekOutcome>,
 ) {
     for line in log.lines() {
         let mut f = line.split('\u{1f}');
@@ -123,8 +126,8 @@ pub fn tally_commits(
         if !authors.contains(&email.to_lowercase()) || !seen.insert(sha.to_string()) {
             continue;
         }
-        if let Some(w) = week_of(date, tz, window.0, window.1) {
-            weekly.entry(w).or_default().commits += 1;
+        if let Some(d) = day_of(date, tz, window.0, window.1) {
+            days.entry(d).or_default().commits += 1;
         }
     }
 }
@@ -139,7 +142,7 @@ pub fn tally_landings(
     seen: &mut HashSet<String>,
     window: (Option<NaiveDate>, Option<NaiveDate>),
     tz: &FixedOffset,
-    weekly: &mut BTreeMap<String, WeekOutcome>,
+    days: &mut BTreeMap<String, WeekOutcome>,
 ) {
     for line in log.lines() {
         let mut f = line.split('\u{1f}');
@@ -166,8 +169,8 @@ pub fn tally_landings(
             }
         }
         seen.insert(sha_key);
-        if let Some(w) = week_of(date, tz, window.0, window.1) {
-            let e = weekly.entry(w).or_default();
+        if let Some(d) = day_of(date, tz, window.0, window.1) {
+            let e = days.entry(d).or_default();
             match kind {
                 Landing::Pr(_) => e.merged_prs += 1,
                 Landing::Merge => e.other_merges += 1,
@@ -210,6 +213,8 @@ fn git(dir: &Path, args: &[&str]) -> Option<String> {
 }
 
 struct Repo {
+    /// The project its landings are credited to.
+    project: String,
     /// Shared by every worktree of the repo.
     key: String,
     /// A clone of the same remote is the same repo for counting PRs.
@@ -231,6 +236,7 @@ fn repo_of(cwd: &Path) -> Option<Repo> {
         .filter(|u| !u.is_empty())
         .unwrap_or_else(|| key.clone());
     Some(Repo {
+        project: String::new(),
         key,
         identity,
         dir: cwd.to_path_buf(),
@@ -270,6 +276,12 @@ fn integration_refs(dir: &Path) -> Vec<String> {
     refs
 }
 
+fn add(into: &mut WeekOutcome, more: WeekOutcome) {
+    into.commits += more.commits;
+    into.merged_prs += more.merged_prs;
+    into.other_merges += more.other_merges;
+}
+
 /// Read git for the repos behind `projects` (project name, working directory).
 /// `authors` limits whose work counts; empty means the git `user.email` of each repo.
 pub fn collect(
@@ -281,8 +293,13 @@ pub fn collect(
     let mut out = Outcomes::default();
     let mut repos: BTreeMap<String, Repo> = BTreeMap::new();
     let mut who: BTreeSet<String> = authors.iter().map(|a| a.to_lowercase()).collect();
-    for (name, cwd) in projects {
-        let Some(repo) = repo_of(cwd) else { continue };
+    let mut shortest_first: Vec<&(String, PathBuf)> = projects.iter().collect();
+    shortest_first.sort_by_key(|(name, cwd)| (cwd.as_os_str().len(), name.clone()));
+    for (name, cwd) in shortest_first {
+        let Some(mut repo) = repo_of(cwd) else {
+            continue;
+        };
+        repo.project = name.clone();
         out.tracked.insert(name.clone());
         if authors.is_empty() {
             if let Some(e) = git(cwd, &["config", "user.email"]) {
@@ -298,6 +315,7 @@ pub fn collect(
         if !identities.insert(repo.identity.clone()) {
             continue; // another clone of a repo already read
         }
+        let mut days = BTreeMap::new();
         if let Some(log) = git(
             &repo.dir,
             &[
@@ -308,7 +326,7 @@ pub fn collect(
                 "--format=%H%x1f%ae%x1f%aI",
             ],
         ) {
-            tally_commits(&log, &who, &mut seen_commits, window, tz, &mut out.weekly);
+            tally_commits(&log, &who, &mut seen_commits, window, tz, &mut days);
         }
         for branch in integration_refs(&repo.dir) {
             if let Some(log) = git(
@@ -327,9 +345,19 @@ pub fn collect(
                     &mut seen_landings,
                     window,
                     tz,
-                    &mut out.weekly,
+                    &mut days,
                 );
             }
+        }
+        for (date, outcome) in days {
+            add(
+                out.weekly.entry(super::week_start(&date)).or_default(),
+                outcome,
+            );
+            add(
+                out.daily.entry((date, repo.project.clone())).or_default(),
+                outcome,
+            );
         }
     }
     out.summary = GitSummary {
@@ -351,6 +379,13 @@ mod tests {
     }
     fn me() -> BTreeSet<String> {
         ["me@x.io".to_string()].into()
+    }
+    fn by_week(days: &BTreeMap<String, WeekOutcome>) -> BTreeMap<String, WeekOutcome> {
+        let mut weeks = BTreeMap::new();
+        for (date, outcome) in days {
+            add(weeks.entry(crate::week_start(date)).or_default(), *outcome);
+        }
+        weeks
     }
     fn line(f: &[&str]) -> String {
         f.join("\u{1f}")
@@ -421,6 +456,7 @@ mod tests {
         let (mut seen, mut w) = (HashSet::new(), BTreeMap::new());
         tally_commits(&log, &me(), &mut seen, (None, None), &utc(), &mut w);
         tally_commits(&log, &me(), &mut seen, (None, None), &utc(), &mut w); // the same history from a worktree
+        let w = by_week(&w);
         assert_eq!(
             w["2026-11-02"].commits, 2,
             "email is case-insensitive, others' commits are not mine"
@@ -494,6 +530,7 @@ mod tests {
             &utc(),
             &mut w,
         ); // a second clone
+        let w = by_week(&w);
         assert_eq!(
             w["2026-11-02"],
             WeekOutcome {
@@ -542,6 +579,7 @@ mod tests {
             &utc(),
             &mut w,
         );
+        let w = by_week(&w);
         assert_eq!(w["2026-11-02"].merged_prs, 2);
     }
 
@@ -611,6 +649,7 @@ mod tests {
             &utc(),
             &mut w,
         );
+        let w = by_week(&w);
         assert_eq!(
             (w["2026-11-02"].merged_prs, w["2026-11-02"].other_merges),
             (1, 1)
@@ -622,6 +661,7 @@ mod tests {
         let l = line(&["a1", "me@x.io", "2026-11-15T23:30:00+00:00"]); // Sunday night in UTC
         let (mut seen, mut w) = (HashSet::new(), BTreeMap::new());
         tally_commits(&l, &me(), &mut seen, (None, None), &utc(), &mut w);
+        let w = by_week(&w);
         assert_eq!(w["2026-11-09"].commits, 1);
         let (mut seen, mut w8) = (HashSet::new(), BTreeMap::new());
         tally_commits(
@@ -632,6 +672,7 @@ mod tests {
             &FixedOffset::east_opt(8 * 3600).unwrap(),
             &mut w8,
         );
+        let w8 = by_week(&w8);
         assert_eq!(w8["2026-11-16"].commits, 1, "already Monday in +08:00");
         let (mut seen, mut w2) = (HashSet::new(), BTreeMap::new());
         let from = NaiveDate::from_ymd_opt(2026, 11, 16);

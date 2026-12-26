@@ -14,6 +14,8 @@ use std::io::Write;
 const INTERNED: &[(&str, &[&str])] = &[
     ("session_days", &["project", "session_id", "title", "file"]),
     ("runs", &["project", "trigger"]),
+    ("activity", &["project", "date"]),
+    ("landed_daily", &["project", "date"]),
 ];
 
 pub(crate) fn encode(report: &Report) -> Result<String> {
