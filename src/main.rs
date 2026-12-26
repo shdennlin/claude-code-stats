@@ -194,7 +194,7 @@ impl Tokens {
     }
 }
 
-// Standard first-party API prices, USD per million tokens, checked 2026-10-09.
+// Standard first-party API prices, USD per million tokens, checked 2026-12-25.
 // https://platform.claude.com/docs/en/about-claude/pricing
 // Keep versions explicit: future models must not silently inherit old prices.
 fn model_id(model: &str) -> String {
@@ -219,11 +219,11 @@ fn pricing(model: &str, prompt_tokens: u64) -> Option<(f64, f64, f64, f64, f64)>
         "claude-fable-5-2" | "claude-mythos-5-2" => (8.0, 40.0, 0.20),
         "claude-fable-5-1" | "claude-mythos-5-1" => (10.0, 50.0, 0.25),
         "claude-fable-5" | "claude-mythos-5" => (10.0, 50.0, 1.0),
-        "claude-opus-5-5" => (4.0, 20.0, 0.20),
+        "claude-opus-5-6" | "claude-opus-5-5" => (4.0, 20.0, 0.20),
         "claude-opus-5" | "claude-opus-4-8" | "claude-opus-4-7" | "claude-opus-4-6"
         | "claude-opus-4-5" => (5.0, 25.0, 0.50),
         "claude-opus-4-1" | "claude-opus-4" => (15.0, 75.0, 1.50),
-        "claude-sonnet-5-5" => (2.0, 10.0, 0.10),
+        "claude-sonnet-5-6" | "claude-sonnet-5-5" => (2.0, 10.0, 0.10),
         "claude-sonnet-5" => (2.0, 10.0, 0.20),
         "claude-sonnet-4-6" | "claude-sonnet-4-5" | "claude-sonnet-4" => (3.0, 15.0, 0.30),
         "claude-haiku-5-5" if prompt_tokens > 100_000 => (0.50, 2.50, 0.05),
@@ -339,11 +339,16 @@ fn usage_cost_usd(u: &Value, model: &str, tokens: &Tokens) -> f64 {
             cost = iteration_cost;
         }
     }
-    // Fast mode doubles all token rates on the supported Opus versions.
+    // Fast mode doubles all token rates on the supported models.
     if u.get("speed").and_then(Value::as_str) == Some("fast")
         && matches!(
             model_id(model).as_str(),
-            "claude-opus-5-5" | "claude-opus-5" | "claude-opus-4-8"
+            "claude-fable-5-2"
+                | "claude-mythos-5-2"
+                | "claude-opus-5-6"
+                | "claude-opus-5-5"
+                | "claude-opus-5"
+                | "claude-opus-4-8"
         )
     {
         cost *= 2.0;
@@ -363,6 +368,7 @@ mod tests {
         let cases = [
             ("claude-opus-5", [5.0, 25.0, 6.25, 10.0, 0.5]),
             ("claude-opus-5-5", [4.0, 20.0, 5.0, 8.0, 0.2]),
+            ("claude-opus-5-6", [4.0, 20.0, 5.0, 8.0, 0.2]),
             ("claude-opus-4-8", [5.0, 25.0, 6.25, 10.0, 0.5]),
             ("claude-opus-4-7", [5.0, 25.0, 6.25, 10.0, 0.5]),
             ("claude-opus-4-6", [5.0, 25.0, 6.25, 10.0, 0.5]),
@@ -371,6 +377,7 @@ mod tests {
             ("claude-opus-4-20250514", [15.0, 75.0, 18.75, 30.0, 1.5]),
             ("claude-sonnet-5", [2.0, 10.0, 2.5, 4.0, 0.2]),
             ("claude-sonnet-5-5", [2.0, 10.0, 2.5, 4.0, 0.1]),
+            ("claude-sonnet-5-6", [2.0, 10.0, 2.5, 4.0, 0.1]),
             ("claude-sonnet-4-6", [3.0, 15.0, 3.75, 6.0, 0.3]),
             ("claude-sonnet-4-5-20250929", [3.0, 15.0, 3.75, 6.0, 0.3]),
             ("claude-sonnet-4-20250514", [3.0, 15.0, 3.75, 6.0, 0.3]),
@@ -497,6 +504,27 @@ mod tests {
         });
         let e = parse_event(&v).unwrap();
         assert!((e.cost_usd - 53.24).abs() < 1e-12);
+    }
+
+    #[test]
+    fn fast_mode_doubles_opus_56_price() {
+        let u = serde_json::json!({"input_tokens": 1000000, "speed": "fast"});
+        assert_eq!(
+            usage_cost_usd(&u, "claude-opus-5-6", &usage_tokens(&u)),
+            8.0
+        );
+    }
+
+    #[test]
+    fn fast_mode_doubles_fable_and_mythos_52_price() {
+        let u = serde_json::json!({"input_tokens": 1000000, "speed": "fast"});
+        for model in ["claude-fable-5-2", "claude-mythos-5-2"] {
+            assert_eq!(
+                usage_cost_usd(&u, model, &usage_tokens(&u)),
+                16.0,
+                "{model}"
+            );
+        }
     }
 
     #[test]

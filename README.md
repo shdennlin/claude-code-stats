@@ -130,7 +130,7 @@ The HTML viewer also supports merge rules interactively (no rerun needed) — us
 
 ### Pricing table (USD per million tokens)
 
-Standard first-party API rates, checked **2026-10-09** against
+Standard first-party API rates, checked **2026-12-25** against
 [Anthropic's pricing documentation](https://platform.claude.com/docs/en/about-claude/pricing).
 Models are matched by version, including dated snapshots and `-latest` aliases.
 
@@ -139,10 +139,10 @@ Models are matched by version, including dated snapshots and `-latest` aliases.
 | Fable / Mythos 5.2 | 8 | 40 | 10 | 16 | 0.20 |
 | Fable / Mythos 5.1 | 10 | 50 | 12.50 | 20 | 0.25 |
 | Fable / Mythos 5 | 10 | 50 | 12.50 | 20 | 1.00 |
-| Opus 5.5 | 4 | 20 | 5 | 8 | 0.20 |
+| Opus 5.6 / 5.5 | 4 | 20 | 5 | 8 | 0.20 |
 | Opus 5 / 4.8 / 4.7 / 4.6 / 4.5 | 5 | 25 | 6.25 | 10 | 0.50 |
 | Opus 4.1 / 4 | 15 | 75 | 18.75 | 30 | 1.50 |
-| Sonnet 5.5 | 2 | 10 | 2.50 | 4 | 0.10 |
+| Sonnet 5.6 / 5.5 | 2 | 10 | 2.50 | 4 | 0.10 |
 | Sonnet 5 | 2 | 10 | 2.50 | 4 | 0.20 |
 | Sonnet 4.6 / 4.5 / 4 | 3 | 15 | 3.75 | 6 | 0.30 |
 | Haiku 5.5, prompt ≤100k | 0.10 | 0.50 | 0.125 | 0.20 | 0.01 |
@@ -155,7 +155,7 @@ are excluded. Each request uses its own tier. When a message includes an
 `iterations` breakdown that reconciles with its usage totals, each iteration is
 priced separately; otherwise the top-level usage is used as an estimate.
 
-Recorded `usage.speed: "fast"` doubles rates for Opus 5.5, Opus 5, and Opus 4.8.
+Recorded `usage.speed: "fast"` doubles rates for Fable / Mythos 5.2, Opus 5.6, Opus 5.5, Opus 5, and Opus 4.8.
 Recorded `usage.inference_geo: "us"` applies a 1.1× multiplier. Both stack with
 cache pricing. Missing modifiers use standard global pricing.
 
