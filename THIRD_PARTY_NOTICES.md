@@ -7,9 +7,10 @@ checksums are in `ui/vendor/VERSION`.
 |---|---|---|---|
 | Apache ECharts | 6.1.0 | Apache-2.0 | `ui/vendor/LICENSE-echarts`, `ui/vendor/NOTICE-echarts` |
 | d3 (parts, inside ECharts) | — | BSD-3-Clause | `ui/vendor/LICENSE-d3` |
-| zrender (inside ECharts) | 6.1.0 | BSD-3-Clause | https://github.com/ecomfe/zrender/blob/master/LICENSE |
+| zrender (inside ECharts) | 6.1.0 | BSD-3-Clause | `ui/vendor/LICENSE-zrender` |
 | htm | 3.1.1 | Apache-2.0 | `ui/vendor/LICENSE-htm` |
-| Preact (inside htm's standalone build) | — | MIT | https://github.com/preactjs/preact/blob/main/LICENSE |
+| Preact (inside htm's standalone build) | — | MIT | `ui/vendor/LICENSE-preact` |
 
-The full licence texts of zrender and Preact are not shipped by the two npm packages the files come
-from. Add them to `ui/vendor/` before publishing a release.
+The two npm packages the files come from do not include the licence texts of zrender and Preact.
+`LICENSE-zrender` and `LICENSE-preact` were copied from the default branch of `ecomfe/zrender` and
+`preactjs/preact`.
