@@ -6,6 +6,8 @@ import subprocess
 import tempfile
 import unittest
 
+import report_payload
+
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / os.environ.get('CC_STATS_BIN', 'target/debug/cc-stats')
 _n = [0]
@@ -69,7 +71,22 @@ SESSION_A = P1 + [
 SESSION_A_RESUMED = P1[:3] + [prompt('2026-11-05T09:00:00Z', 'p6'), assistant('2026-11-05T09:00:40Z')]
 SUBAGENT = [prompt('2026-11-02T11:00:00Z', 'sub1'), assistant('2026-11-02T11:30:00Z')]
 # session C fans out: the main agent works 08:00-08:10 while two subagents overlap each other (08:01-08:09, 08:02-08:08)
-SESSION_C = [command('2026-11-16T08:00:00Z', 'c1', 'fan-out', '/fixture/c'), assistant('2026-11-16T08:10:00Z', cwd='/fixture/c')]
+
+
+def calls_agents(ts, *ids):
+    row = assistant(ts, cwd='/fixture/c')
+    row['message']['content'] = [{'type': 'tool_use', 'id': i, 'name': 'Agent', 'input': {}} for i in ids]
+    return row
+
+
+def agents_done(ts, *ids):
+    content = [{'type': 'tool_result', 'tool_use_id': i, 'content': 'ok'} for i in ids]
+    return _base('user', ts, '/fixture/c', uuid=_id(), message={'role': 'user', 'content': content})
+
+
+SESSION_C = [command('2026-11-16T08:00:00Z', 'c1', 'fan-out', '/fixture/c'),
+             calls_agents('2026-11-16T08:01:00Z', 'ag-a', 'ag-b'), agents_done('2026-11-16T08:09:00Z', 'ag-a', 'ag-b'),
+             assistant('2026-11-16T08:10:00Z', cwd='/fixture/c')]
 
 
 def sidechain(ts, kind, cwd='/fixture/c'):
@@ -168,7 +185,7 @@ class RunsRegression(unittest.TestCase):
         self.assertNotIn('goal', names)
 
     def test_the_viewer_recomputes_the_same_numbers_as_data_json(self):
-        r = subprocess.run(['node', str(ROOT / 'tests/runs_view.cjs'), str(self.data_path)], capture_output=True, text=True)
+        r = subprocess.run(['node', str(ROOT / 'tests/select_runs.cjs'), str(self.data_path)], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 
@@ -257,6 +274,26 @@ class HeatmapRegression(unittest.TestCase):
         self.assertAlmostEqual(sum(c['hours'] for c in self.cells.values()), weekly)
 
 
+class TurnDurationRegression(unittest.TestCase):
+    """The harness's own turn time wins over the gap estimate, and says so."""
+
+    def test_a_recorded_turn_is_reported_with_its_source(self):
+        with tempfile.TemporaryDirectory(prefix='cc-stats-turn-') as tmp:
+            base = Path(tmp)
+            end = {'type': 'system', 'subtype': 'turn_duration', 'durationMs': 2_400_000,
+                   'timestamp': '2026-11-02T10:40:00Z', 'uuid': 'td', 'cwd': '/fixture/a'}
+            rows = [prompt('2026-11-02T10:00:00Z', 't1'), assistant('2026-11-02T10:05:00Z'),
+                    assistant('2026-11-02T10:40:00Z'), end]
+            path = base / 'projects/p/s.jsonl'
+            path.parent.mkdir(parents=True)
+            path.write_text(''.join(json.dumps(r) + '\n' for r in rows))
+            subprocess.run([str(BIN), '--no-quota', '--no-git', '--dir', str(base / 'projects'),
+                            '--out', str(base / 'out'), '--all', '--tz', 'UTC'],
+                           capture_output=True, text=True, check=True)
+            run = json.loads((base / 'out/data.json').read_text())['runs'][0]
+        self.assertEqual((run['dur_sec'], run['dur_source']), (2400, 'recorded'))
+
+
 class ReportEmbedding(unittest.TestCase):
     """Names come from transcripts, so they must not be able to end the <script> element they are embedded in."""
 
@@ -271,7 +308,12 @@ class ReportEmbedding(unittest.TestCase):
         subprocess.run([str(BIN), '--no-quota', '--dir', str(base / 'projects'), '--out', str(base / 'out'), '--all', '--tz', 'UTC'],
                        capture_output=True, text=True, check=True)
         cls.html = (base / 'out/report.html').read_text()
-        cls.template = (ROOT / 'templates/report.html').read_text()
+        files = [f.strip() for f in (ROOT / 'ui/manifest.txt').read_text().splitlines()]
+        parts = lambda ext: ''.join((ROOT / 'ui' / f).read_text() for f in files
+                                    if f.endswith(ext) and not f.startswith('#'))
+        cls.template = ((ROOT / 'ui/index.html').read_text()
+                        .replace('/*__CC_STYLES__*/', parts('.css'))
+                        .replace('/*__CC_SCRIPTS__*/', parts('.js')))
 
     @classmethod
     def tearDownClass(cls):
@@ -283,14 +325,15 @@ class ReportEmbedding(unittest.TestCase):
         self.assertEqual(self.html.count('<!--'), self.template.count('<!--'))
 
     def test_the_embedded_data_still_round_trips_exactly(self):
-        i = self.html.index('const DATA = ') + len('const DATA = ')
-        data, _ = json.JSONDecoder().raw_decode(self.html[i:])
+        data = report_payload.decode(self.html)
         self.assertEqual(data['runs'][0]['trigger'], EVIL)
         self.assertEqual(data['runs'][0]['skills'], [EVIL + '2\u2028\u2029'])
 
-    def test_line_separators_are_escaped_too(self):
-        # U+2028 / U+2029 were line terminators in JS string literals before ES2019
-        self.assertNotIn('\u2028', self.html.split('const DATA = ', 1)[1].split('const STORAGE_KEY', 1)[0])
+    def test_no_transcript_text_reaches_the_script_as_text(self):
+        # the payload is base64, so nothing in a name can be read as markup or a line terminator
+        script = self.html.split('const PAYLOAD = ', 1)[1].split('const STORAGE_KEY', 1)[0]
+        self.assertNotIn('\u2028', script)
+        self.assertNotIn(EVIL, self.html)
 
 
 if __name__ == '__main__':

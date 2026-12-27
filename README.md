@@ -23,11 +23,26 @@ cc-stats --open
 
 That generates a single `out/report.html` from `~/.claude/projects/*.jsonl` and opens it. **The HTML is self-contained** (data embedded) — save it, share it, email it, no server needed.
 
-> 💡 The HTML viewer is much richer than any static screenshot can convey: live filters, click-to-drill-down, sortable columns, persistent localStorage state, project merge rules, TZ toggle, average basis dropdown, search. Open it locally and explore.
+## The report
+
+`report.html` is one file that works offline: nothing is loaded from the network. It needs a browser with `DecompressionStream` (Chrome / Edge 80+, Firefox 113+, Safari 16.4+).
+
+| Tab (key) | Answers |
+|---|---|
+| Overview (1) | Will the week hit its limit, and how does this period compare with the one before? |
+| Timeline (2) | What happened when: cost, tokens, active hours, agent hours, parallelism, quota and merges on one shared time axis |
+| Rhythm (3) | Which weekdays and hours do you work, and a calendar of every day |
+| Breakdown (4) | Where money and time go, by project, model, skill, plugin, tool, MCP server, branch, content or stop reason |
+| Runs & outcomes (5) | How long you let the agent run, and what landed in git |
+| Sessions (6) | Find one session |
+
+One filter bar (dates, comparison, projects) applies to every tab; ⚙ holds the display time zone, merge and omit rules and JSON export. The tab and date window are kept in the URL, without project names.
+
+Two kinds of time are kept apart. **Active (attention) time** counts gaps up to `--gap` between messages, including your reading and typing. **Agent time** counts when agents were working, from Claude Code's turn records.
 
 ## 🌐 Live demo (preview without installing)
 
-If you want to peek before installing: **[shdennlin.github.io/claude-code-stats](https://shdennlin.github.io/claude-code-stats/)** — anonymized dataset from my own usage. Same UI, same interactivity, just not your data.
+If you want to peek before installing: **[shdennlin.github.io/claude-code-stats](https://shdennlin.github.io/claude-code-stats/)** — anonymized dataset from my own usage. Just not your data. The demo and the screenshots below show the previous layout.
 
 ![Overview](docs/screenshots/01-overview.png)
 
@@ -90,7 +105,19 @@ cc-stats --default-window-days 30         # HTML viewer's initial date window
 
 `--merge "PATTERN=LABEL"` (repeatable, case-insensitive) collapses any project whose path contains `PATTERN` into a single project named `LABEL`. Without `=LABEL`, the pattern itself is used as the label.
 
+`--anonymize` turns paths, project, branch and session names, titles, author emails and custom skill / command / plugin / MCP names into code names (`project-01`, `skill-02`, …). Names built into Claude Code, models on the price list and labels you spell out with `--merge PATTERN=LABEL` stay readable.
+
 The HTML viewer also supports merge rules interactively (no rerun needed) — useful for anonymizing screenshots or grouping sub-paths on the fly.
+
+### Keep it up to date
+
+```bash
+cc-stats schedule install --report-daily 07:00 -- --out ~/cc-stats-report
+cc-stats schedule status
+cc-stats schedule uninstall
+```
+
+On macOS this writes two LaunchAgents: one reads the quota sources every hour (`--every-hours N`), the other writes the report daily with the options after `--`. On other systems `install` prints the cron lines instead and writes nothing. macOS privacy protection can keep a scheduled job out of repositories under Documents or Desktop, which lowers the report's git coverage; messages land in `~/.local/share/cc-stats/schedule.log`.
 
 ## Output (`./out/`)
 
@@ -104,10 +131,10 @@ The HTML viewer also supports merge rules interactively (no rerun needed) — us
 ## Burn rate
 
 The Overview tab starts with the weekly curve: quota burned since each reset, this week against the past five, with
-a safe-pace line and the time the meter would reach 100% at the last 24 hours' pace. Below it is how fast you are
-spending: API-equivalent dollars per hour from your transcripts, and
-quota percent per hour for the 5-hour, weekly and Fable weekly windows, in 1h / 3h / 1d slots with reset markers: a solid line for the weekly reset, dashed ones for the
-others. Pinch or ⌘/Ctrl + scroll zooms, dragging moves, double-click shows everything again.
+a safe-pace line and the forecast for this week. Below it are burn figures: the last 24 hours and 7 days against the
+ones before, what 100% of a window is worth in API-equivalent dollars, and a table of past weeks. The Timeline tab
+draws quota percent per hour for the 5-hour, weekly and Fable weekly windows with reset markers: a solid line for the
+weekly reset, dashed or dotted ones for the others.
 
 Quota percentages are read (never written) from two places:
 
@@ -125,12 +152,15 @@ weeks to keep history that Syrtis may drop. Silences over 2 hours are left empty
 - **Normal quota** multiplies percentages during the 2026-12-22 to 2027-01-03 double-limit promotion by 2, so
   weeks can be compared.
 - **Full week / 5h window ≈** divides the dollars by the percent they used. It only sees this machine.
+- `--quota-only` reads the sources, updates the archive and prints one line, without scanning transcripts.
+- `quota.forecast` says how the running week is likely to end (`level`, `at_reset`, `low`, `high`, `eta`, `method`). `pace` extends the last 24 hours; `weeks` adds what past full weeks added after the same point, and is used only if a backtest (`scripts/backtest_forecast.py`) shows it is closer.
 - `--no-quota` reads and writes none of this; `--anonymize` does the same.
 
 ## What's measured
 
 | Concept | How |
 |---|---|
+| **Unattributed** | Claude Code's own session total (`cost-state`) minus what the session's and its subagents' assistant lines add up to, when positive — calls such as compaction summaries write no line. Only for sessions that share no history with another file and lie wholly inside the scan window. Listed separately, never added to `cost_usd`, so costs are a lower bound. |
 | **Active time (sum)** | Sum of gaps ≤ `--gap` minutes (default 15) between consecutive messages, per session. Parallel sessions double-counted. |
 | **Active time (union)** | Wall-clock union of all sessions' gaps per day (parallel sessions deduped). The truer "you were really in front of the laptop" number. |
 | **Parallelism** | `sum / union`. 1.0× = sequential; higher = you ran multiple Claude Code sessions in parallel. |
@@ -143,7 +173,7 @@ weeks to keep history that Syrtis may drop. Silences over 2 hours are left empty
 | **Content composition** | thinking / text / tool_use block ratio. |
 | **Stop reason** | `end_turn` / `tool_use` / `stop_sequence` distribution. |
 | **Run** | One human prompt until the next, answered by at least one assistant message. Main sessions only: subagent files and sidechain lines are part of their parent's run. A session resumed into a new file counts each prompt once. |
-| **Run duration** | Active time of the run: every gap between two consecutive events is capped at `--gap`, so sleep, permission waits and left-open sessions do not inflate it. |
+| **Run duration** | Claude Code's own `turn_duration` record where the turn has one (about nine in ten), less the time it waited for your answer to a question or plan. Turns without a record are estimated from gaps between events, each capped at `--gap`. Idle time between turns is not counted. `runs[].dur_source` says which was used (`recorded`, `gaps`, `mixed`). Sub-agent time has no record and is always estimated. |
 | **Trigger** | What started the run, discovered from the transcript, never configured: the slash command you typed, else the first Skill the agent invoked, else `(plain prompt)`. Built-in local commands (`/compact`, `/model`, ...) are not runs; add more with `--run-exclude`. |
 | **Interrupts** | `[Request interrupted by user]` markers inside a run, and whether the run ended on one. An observation of where you stepped in, not a score. |
 | **runner / new** | `runner` = at least 5 runs and 30% of them over 10 minutes. `new` = first seen in the last 14 days of the data. |
@@ -151,6 +181,7 @@ weeks to keep history that Syrtis may drop. Silences over 2 hours are left empty
 | **When agents work together** | `runs_heat`: 168 rows, one per weekday × local hour (`--tz`), over the whole window. Each row has the agent hours that started in that hour, and the average (time-weighted, while any agent in that cell was working) and peak number at once. Intervals are split at hour boundaries, so a run that crosses 10:00 counts in both hours. Its total equals the sum of the weekly `hours_all`. |
 | **Landed (merges)** | What was accepted, read from local git history (no network). A *merged PR* is a first-parent commit on an integration branch whose subject names a PR (`(#123)`, `Merge pull request #123`). *Other merges* are merge commits without a PR number. Read from origin/HEAD's branch plus `main`, `master`, `develop`, `dev`, `development`, `trunk` where they exist, because many repos integrate on `develop` while origin/HEAD points at `main`. A merge whose source is one of those branches (a back-merge of `main` into `develop`, a release merge) is housekeeping and not counted, nor is `git pull` syncing the remote. Merges matter more than commits: a merge says the work was accepted. |
 | **Commits** | Non-merge commits by you on any local or remote branch, each counted once however many clones or worktrees hold it. Kept for comparison. |
+| **Whose landing** | A merge is yours when a commit of yours came in with it (`p1..p2`), whoever pressed merge; a squash commit when you authored it. A one-parent PR recognised only by its `(#123)` subject is counted and reported in `runs_git.prs_by_subject_only`. A rebase-merge with no number in the subject leaves no trace of the PR and is not counted as one. |
 | **Per agent hour** | Landed (or PRs, or commits) divided by *tracked* agent hours: the working-thread hours of projects whose working directory is a git repo on this machine. Projects git cannot see (a deleted temp dir, another machine's backup) are left out of the denominator so they do not dilute it. `runs_git` reports how many projects were covered. Your author emails are cleared by `--anonymize`. |
 | **Git branch** | Per-branch active / messages / cost. |
 | **Session titles** | From `ai-title` / `custom-title` events (custom overrides AI-generated). |
@@ -233,12 +264,15 @@ that began before the selected dates still contributes usage within them.
 Active intervals are split at hour and calendar-day boundaries. Costs divided
 by days use the number of calendar days in the selected window.
 
-`make test` runs the Rust pricing tests, Python CLI regressions, and Node report
-filter regressions; Python 3 and Node are required for the latter two.
+`make test` runs the Rust unit tests, Python CLI regressions, and Node tests of the
+viewer's selectors and state; Python 3 and Node 22+ are required for the latter two.
+`node scripts/browser_check.mjs <report.html> --out <dir> --eval scripts/ui_smoke.js`
+clicks through a generated report in headless Chrome.
 
 ## Performance
 
-Scanning all ~2k sessions / 280k messages on M-series MacBook: ~4s.
+Scanning 12 GB of transcripts (about 6,600 sessions, 1.8M events) on a 12-core Mac takes about 10 s; files are
+parsed on every core (`CC_STATS_THREADS` overrides).
 
 ## Layout
 
@@ -246,7 +280,8 @@ Scanning all ~2k sessions / 280k messages on M-series MacBook: ~4s.
 .
 ├── Cargo.toml / Cargo.lock
 ├── src/main.rs                # parser + aggregation + CLI
-├── templates/report.html      # embedded into binary via include_str!
+├── build.rs                   # splices ui/ into one HTML file, embedded into the binary
+├── ui/                        # the report viewer: index.html, styles/, js/ (order in manifest.txt)
 ├── scripts/regen-demo.sh.example  # maintainer-only: regenerate docs/index.html
 ├── .github/workflows/
 │   ├── ci.yml                 # fmt + clippy + build + test on push/PR
@@ -260,4 +295,4 @@ Scanning all ~2k sessions / 280k messages on M-series MacBook: ~4s.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE). The report bundles third-party libraries: see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

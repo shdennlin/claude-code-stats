@@ -29,9 +29,20 @@ test: ## Run unit and report regression tests
 	python3 tests/runs_regression.py
 	python3 tests/outcomes_regression.py
 	python3 tests/quota_regression.py
-	node tests/report_dates.cjs
-	node tests/runs_view.cjs
-	node tests/burn_view.cjs
+	python3 tests/anonymize_regression.py
+	python3 tests/scan_regression.py
+	node tests/payload.cjs
+	node tests/select_time.cjs
+	node tests/select_breakdown.cjs
+	node tests/select_rhythm.cjs
+	node tests/select_export.cjs
+	node tests/select_burn.cjs
+	node tests/select_runs.cjs
+	node tests/state.cjs
+	python3 tests/fields_regression.py
+	python3 tests/reconcile_regression.py
+	python3 tests/schedule_regression.py
+	python3 tests/tz_regression.py
 
 clean: ## Remove build artifacts
 	cargo clean

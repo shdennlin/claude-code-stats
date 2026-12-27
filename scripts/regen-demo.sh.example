@@ -18,7 +18,7 @@ if [[ ! -x target/release/cc-stats ]]; then
   cargo build --release
 fi
 
-# --anonymize strips PII (session.file, project.cwd, session titles, branch names).
+# --anonymize replaces paths, project/branch/session names, titles and custom skill/command/MCP names.
 # Add --merge rules below to collapse multiple paths into a single anonymized label.
 # Example placeholder rules — replace with your own project path substrings:
 ./target/release/cc-stats --all \
@@ -28,6 +28,12 @@ fi
   --merge "vault=Personal-Vault" \
   --merge "blog=Blog" \
   -o docs/anon-out
+
+# Refuse to publish anything that still mentions this machine's home directory or user name.
+if grep -qF -e "$HOME" -e "-$(id -un)-" docs/anon-out/report.html docs/anon-out/data.json docs/anon-out/*.csv; then
+  echo "error: anonymised output still contains a home path; not publishing" >&2
+  exit 1
+fi
 
 cp docs/anon-out/report.html docs/index.html
 echo "Wrote docs/index.html ($(du -h docs/index.html | cut -f1))"

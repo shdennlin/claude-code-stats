@@ -1,0 +1,7 @@
+:root {
+  --bg: #0f1117; --panel: #171a23; --raised: #1f2330; --line: #2a3040; --ink: #e6e9f2; --muted: #8b93a7;
+  --accent: #7c9eff; --good: #5dd39e; --warn: #f5a35d; --bad: #f06c6c;
+  --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --radius: 10px;
+  --small: 12px; --body: 13px; --head: 15px; --big: 24px;
+  color-scheme: dark;
+}

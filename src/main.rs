@@ -1,42 +1,42 @@
 use anyhow::{Context, Result};
-use chrono::{DateTime, Datelike, FixedOffset, Local, NaiveDate, TimeZone, Timelike, Utc};
+use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, TimeZone, Timelike, Utc};
 use clap::Parser;
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use walkdir::WalkDir;
 
-static TZ: OnceLock<FixedOffset> = OnceLock::new();
-fn tz() -> &'static FixedOffset {
+static TZ: OnceLock<Zone> = OnceLock::new();
+fn tz() -> &'static Zone {
     TZ.get().expect("tz not initialized")
 }
 
+mod anonymize;
 mod git_outcomes;
+mod payload;
 mod quota;
+mod reconcile;
+mod scan;
+mod schedule;
+mod zone;
+use scan::Transcript;
+use zone::{Offsets, Zone};
 
-const REPORT_HTML_TEMPLATE: &str = include_str!("../templates/report.html");
-
-/// JSON for embedding inside a `<script>` element. Names in the data come from transcripts (project,
-/// branch, command and skill names, titles), and `serde_json` leaves `<` alone, so a name containing
-/// `</script>` would end the element and let the rest run as markup. These characters only ever occur
-/// inside JSON string literals, where `\uXXXX` is the same character, so nothing is lost. U+2028 and
-/// U+2029 are escaped as well: they were line terminators inside JS string literals before ES2019.
-fn json_for_script<T: Serialize>(value: &T) -> Result<String> {
-    Ok(serde_json::to_string(value)?
-        .replace('<', "\\u003c")
-        .replace('>', "\\u003e")
-        .replace('&', "\\u0026")
-        .replace('\u{2028}', "\\u2028")
-        .replace('\u{2029}', "\\u2029"))
-}
+const REPORT_HTML_TEMPLATE: &str = include_str!(concat!(env!("OUT_DIR"), "/report.html"));
 
 #[derive(Parser, Debug)]
-#[command(name = "cc-stats", about = "Claude Code usage analytics")]
+#[command(
+    name = "cc-stats",
+    about = "Claude Code usage analytics",
+    args_conflicts_with_subcommands = true
+)]
 struct Args {
+    #[command(subcommand)]
+    command: Option<schedule::Cmd>,
+
     /// Path to Claude projects dir (e.g. a rsync backup of ~/.claude/projects)
     #[arg(long, visible_alias = "source", default_value = "~/.claude/projects")]
     dir: String,
@@ -71,7 +71,7 @@ struct Args {
     open: bool,
 
     /// Timezone: "local" (default), "UTC", or "+08:00" / "-05:00"
-    #[arg(long, default_value = "local")]
+    #[arg(long, default_value = "local", allow_hyphen_values = true)]
     tz: String,
 
     /// Merge projects matching substring into one label. Repeatable.
@@ -105,11 +105,16 @@ struct Args {
     #[arg(long, value_name = "COMMAND")]
     run_exclude: Vec<String>,
 
-    /// Strip PII for public demo: clears session.file / project.cwd; replaces
-    /// session titles with "Session NNNN"; replaces non-universal git branches
-    /// with "branch-NN" (keeps main/master/develop/HEAD).
+    /// Strip PII for a public demo: paths, project, branch and session names, titles, author
+    /// emails, and custom skill / command / plugin / MCP names become code names. Built-in names
+    /// and `--merge` labels stay.
     #[arg(long)]
     anonymize: bool,
+
+    /// Only read the quota sources, update the quota archive and print one line. Reads no transcripts
+    /// and writes no report
+    #[arg(long, conflicts_with_all = ["no_quota", "anonymize"])]
+    quota_only: bool,
 
     /// Do not read or archive quota history (5h / weekly / Fable percentages). Implied by --anonymize.
     #[arg(long)]
@@ -120,6 +125,8 @@ struct Args {
 struct MergeRule {
     pattern: String,
     label: String,
+    /// The user wrote `PATTERN=LABEL`; a bare pattern is part of a real path, not a chosen name.
+    explicit: bool,
 }
 
 fn parse_merges(args: &[String]) -> Vec<MergeRule> {
@@ -128,10 +135,12 @@ fn parse_merges(args: &[String]) -> Vec<MergeRule> {
             Some((p, l)) => MergeRule {
                 pattern: p.trim().to_string(),
                 label: l.trim().to_string(),
+                explicit: true,
             },
             None => MergeRule {
                 pattern: s.trim().to_string(),
                 label: s.trim().to_string(),
+                explicit: false,
             },
         })
         .collect()
@@ -147,13 +156,13 @@ fn apply_merge(name: &str, rules: &[MergeRule]) -> String {
     name.to_string()
 }
 
-fn parse_tz(s: &str) -> Result<FixedOffset> {
+fn parse_tz(s: &str) -> Result<Zone> {
     let s = s.trim();
     if s.is_empty() || s.eq_ignore_ascii_case("local") {
-        return Ok(*Local::now().offset());
+        return Ok(Zone::Local);
     }
     if s.eq_ignore_ascii_case("utc") || s == "Z" {
-        return Ok(FixedOffset::east_opt(0).unwrap());
+        return Ok(Zone::Fixed(FixedOffset::east_opt(0).unwrap()));
     }
     let bytes = s.as_bytes();
     if bytes.is_empty() {
@@ -172,7 +181,9 @@ fn parse_tz(s: &str) -> Result<FixedOffset> {
     } else {
         (rest.parse::<i32>()?, 0)
     };
-    FixedOffset::east_opt(sign * (h * 3600 + m * 60)).context("invalid tz offset (range)")
+    FixedOffset::east_opt(sign * (h * 3600 + m * 60))
+        .map(Zone::Fixed)
+        .context("invalid tz offset (range)")
 }
 
 #[derive(Debug, Default, Serialize, Clone, Copy, PartialEq, Eq)]
@@ -604,7 +615,29 @@ struct Event {
     interrupted: bool,       // "[Request interrupted by user...]" marker
     tool_result: bool,       // user line carrying a tool_result block: the answer to a tool call
     sidechain: bool,         // subagent traffic: never part of a main-session run
+    wake: bool,              // a background task's notification: it starts a new turn inside a run
     uuid: Option<String>,
+    copied: bool, // history copied from another transcript (resume / fork): counted there, not here
+    reply: bool, // the one line that stands for a model response (same line that carries its usage)
+    /// A `turn_duration` record, with the length the harness measured when it is usable (ms).
+    turn: Option<Option<i64>>,
+    calls: Vec<(String, Waiting)>, // tool_use ids after which the agent is waiting on someone else
+    results: Vec<String>,          // tool_use ids answered by this line
+}
+
+/// Who a tool call hands the turn to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Waiting {
+    User,  // a question or a plan to approve
+    Child, // a subagent or workflow
+}
+
+fn waiting_on(tool: &str) -> Option<Waiting> {
+    match tool {
+        "AskUserQuestion" | "ExitPlanMode" => Some(Waiting::User),
+        "Agent" | "Task" | "Workflow" => Some(Waiting::Child),
+        _ => None,
+    }
 }
 
 /// Role of a transcript line for run reconstruction.
@@ -639,6 +672,7 @@ struct ProjectStat {
     total_sec: u64,
     sessions: u64,
     messages: u64,
+    replies: u64, // model responses (`messages` counts transcript lines)
     tokens: Tokens,
     cost_usd: f64,
     first: Option<String>,
@@ -675,8 +709,11 @@ struct SessionStat {
     active_sec: u64,
     total_sec: u64,
     messages: u64,
+    replies: u64, // model responses (`messages` counts transcript lines)
     tokens: Tokens,
     cost_usd: f64,
+    /// Recorded by Claude Code but in no transcript line; not part of `cost_usd`.
+    unattributed_usd: f64,
     models: Vec<String>,
     by_hour: Vec<u64>,                              // 24, active_sec
     by_hour_output: Vec<u64>, // 24, output tokens per scan-tz hour of the event
@@ -689,6 +726,54 @@ struct SessionStat {
     by_stop_reason: BTreeMap<String, u64>, // reason -> count
     by_branch: BTreeMap<String, SessionBranchAttr>, // branch -> {active_sec, msgs, tokens, cost}
     by_model: BTreeMap<String, SessionModelAttr>, // model -> {msgs, tokens, cost}
+    // Filled on the per-day slices only.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    by_hour_tokens: Vec<u64>, // 24, all token categories per scan-tz hour of the event
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    by_plugin_usage: BTreeMap<String, Usage>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    by_skill_usage: BTreeMap<String, Usage>,
+}
+
+#[derive(Debug, Default, Serialize, Clone)]
+struct Usage {
+    messages: u64,
+    cost_usd: f64,
+    tokens: u64,
+}
+
+impl Usage {
+    fn add(&mut self, e: &Event) {
+        self.messages += 1;
+        self.cost_usd += e.cost_usd;
+        self.tokens += e.tokens.total();
+    }
+}
+
+/// When one project was active on one day: merged [start, end] minutes of that scan-tz day.
+#[derive(Debug, Serialize)]
+struct Activity {
+    date: String,
+    project: String,
+    intervals: Vec<(i64, i64)>,
+}
+
+/// When agents worked on one project on one day, per thread: [start, end] minutes of that day.
+#[derive(Debug, Serialize)]
+struct AgentActivity {
+    date: String,
+    project: String,
+    kind: &'static str, // "main" or "sub"
+    intervals: Vec<(i64, i64)>,
+}
+
+#[derive(Debug, Serialize)]
+struct LandedDay {
+    date: String,
+    project: String,
+    prs: u64,
+    other_merges: u64,
+    commits: u64,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -698,53 +783,127 @@ struct SessionDay {
     session: SessionStat,
 }
 
+/// Resuming or forking a session copies earlier events into a new transcript, with the same uuids
+/// and timestamps. Mark every copy, so each event counts once, in the transcript it came from.
+///
+/// Nothing in a copy says where it came from, so the original is picked from the content alone
+/// (file dates do not survive backups): a subagent file sitting under the session it names comes
+/// first; then a file that is wholly contained in others (the history before anyone resumed it);
+/// then the file whose own events start earliest. Path order breaks what is left.
+fn deduplicate_events(sessions: &mut [Transcript]) -> HashSet<usize> {
+    let mut files_with: HashMap<&str, (usize, bool)> = HashMap::new(); // uuid -> (last file, shared)
+    for (si, (_, _, events)) in sessions.iter().enumerate() {
+        for id in events.iter().filter_map(|e| e.uuid.as_deref()) {
+            let seen = files_with.entry(id).or_insert((si, false));
+            if seen.0 != si {
+                *seen = (si, true);
+            }
+        }
+    }
+    let shares: HashSet<usize> = sessions
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, _, events))| {
+            events
+                .iter()
+                .any(|e| e.uuid.as_deref().is_some_and(|id| files_with[id].1))
+        })
+        .map(|(si, _)| si)
+        .collect();
+    let mut order: Vec<usize> = (0..sessions.len()).collect();
+    order.sort_by_cached_key(|&si| {
+        let (path, meta, events) = &sessions[si];
+        let away = subagent_session(path).is_some_and(|parent| meta.session_id != Some(parent));
+        let own_start = events
+            .iter()
+            .filter(|e| e.uuid.as_deref().is_some_and(|id| !files_with[id].1))
+            .map(|e| e.dt_utc)
+            .next();
+        (away, own_start, si)
+    });
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut copies: Vec<(usize, Vec<usize>, bool)> = Vec::new();
+    for si in order {
+        let events = &sessions[si].2;
+        let (mut identified, mut copied) = (0, Vec::new());
+        for (ei, e) in events.iter().enumerate() {
+            if let Some(id) = e.uuid.as_deref() {
+                identified += 1;
+                if !seen.insert(id) {
+                    copied.push(ei);
+                }
+            }
+        }
+        if !copied.is_empty() {
+            // nothing but copies: the untagged lines around them were copied too
+            let all = copied.len() == identified;
+            copies.push((si, copied, all));
+        }
+    }
+    for (si, copied, all) in copies {
+        let events = &mut sessions[si].2;
+        if all {
+            events.iter_mut().for_each(|e| e.copied = true);
+        } else {
+            copied.into_iter().for_each(|ei| events[ei].copied = true);
+        }
+    }
+    shares
+}
+
 // Retain every event for activity/tool metrics, but charge API usage only once.
 // Syrtis/tokscale-core uses message.id + requestId and per-field maxima.
 fn deduplicate_usage(sessions: &mut [(PathBuf, SessionMeta, Vec<Event>)]) {
-    let mut snapshots: BTreeMap<String, (usize, usize, Tokens, Value)> = BTreeMap::new();
+    // Positions and borrows only: cloning every usage object was a large part of the run time.
+    struct Snapshot<'a> {
+        owner: (usize, usize),
+        /// (is a copy, time): the earliest event that is not a copy carries the usage.
+        owner_rank: (bool, DateTime<Utc>),
+        tokens: Tokens,
+        /// The usage object with the most output tokens.
+        usage: &'a Value,
+        usage_output: u64,
+        /// The last valid value seen for each billing modifier.
+        modifiers: [Option<&'a str>; 2],
+    }
+    const MODIFIERS: [(&str, [&str; 2]); 2] = [
+        ("speed", ["fast", "standard"]),
+        ("inference_geo", ["us", "global"]),
+    ];
+
+    let mut snapshots: HashMap<&str, Snapshot> = HashMap::new();
     for (si, (_, _, events)) in sessions.iter().enumerate() {
         for (ei, e) in events.iter().enumerate() {
             let (Some(key), Some(usage)) = (&e.billing_key, &e.usage) else {
                 continue;
             };
-            let snapshot = snapshots
-                .entry(key.clone())
-                .or_insert_with(|| (si, ei, e.tokens, usage.clone()));
-            let first = &sessions[snapshot.0].2[snapshot.1];
-            if e.dt_utc < first.dt_utc {
-                snapshot.0 = si;
-                snapshot.1 = ei;
+            let snapshot = snapshots.entry(key).or_insert_with(|| Snapshot {
+                owner: (si, ei),
+                owner_rank: (e.copied, e.dt_utc),
+                tokens: e.tokens,
+                usage,
+                usage_output: e.tokens.output,
+                modifiers: [None, None],
+            });
+            if (e.copied, e.dt_utc) < snapshot.owner_rank {
+                snapshot.owner = (si, ei);
+                snapshot.owner_rank = (e.copied, e.dt_utc);
             }
             // Billing modifiers can arrive without increasing token counts.
             // Preserve known values when a more complete usage omits them.
-            let modifiers: Vec<_> = ["speed", "inference_geo"]
-                .into_iter()
-                .filter_map(|key| {
-                    let valid = |value: &Value| {
-                        value
-                            .as_str()
-                            .filter(|v| match key {
-                                "speed" => matches!(*v, "fast" | "standard"),
-                                _ => matches!(*v, "us" | "global"),
-                            })
-                            .map(str::to_string)
-                    };
-                    usage
-                        .get(key)
-                        .and_then(valid)
-                        .or_else(|| snapshot.3.get(key).and_then(valid))
-                        .map(|value| (key, value))
-                })
-                .collect();
-            if e.tokens.output > snapshot.2.output {
-                snapshot.3 = usage.clone();
-            }
-            if let Some(object) = snapshot.3.as_object_mut() {
-                for (key, value) in modifiers {
-                    object.insert(key.to_string(), Value::String(value));
+            for ((name, allowed), known) in MODIFIERS.iter().zip(&mut snapshot.modifiers) {
+                if let Some(v) = usage.get(name).and_then(Value::as_str) {
+                    if allowed.contains(&v) {
+                        *known = Some(v);
+                    }
                 }
             }
-            let t = &mut snapshot.2;
+            // `tokens.output` holds the running maximum, so this is "more output than any before".
+            if e.tokens.output > snapshot.usage_output {
+                snapshot.usage = usage;
+                snapshot.usage_output = e.tokens.output;
+            }
+            let t = &mut snapshot.tokens;
             t.input = t.input.max(e.tokens.input);
             t.output = t.output.max(e.tokens.output);
             // Later snapshots can add TTL details without adding cache writes.
@@ -759,6 +918,20 @@ fn deduplicate_usage(sessions: &mut [(PathBuf, SessionMeta, Vec<Event>)]) {
             t.iterations = t.iterations.max(e.tokens.iterations);
         }
     }
+    let owners: Vec<((usize, usize), Tokens, Value)> = snapshots
+        .into_values()
+        .map(|s| {
+            let mut usage = s.usage.clone();
+            if let Some(object) = usage.as_object_mut() {
+                for ((name, _), value) in MODIFIERS.iter().zip(s.modifiers) {
+                    if let Some(value) = value {
+                        object.insert(name.to_string(), Value::String(value.to_string()));
+                    }
+                }
+            }
+            (s.owner, s.tokens, usage)
+        })
+        .collect();
     for (_, _, events) in sessions.iter_mut() {
         for e in events {
             if e.billing_key.is_some() && e.usage.is_some() {
@@ -768,11 +941,13 @@ fn deduplicate_usage(sessions: &mut [(PathBuf, SessionMeta, Vec<Event>)]) {
             }
         }
     }
-    for (_, (si, ei, tokens, usage)) in snapshots {
+    for ((si, ei), tokens, usage) in owners {
         let e = &mut sessions[si].2[ei];
         e.tokens = tokens;
         e.cost_usd = usage_cost_usd(&usage, e.model.as_deref().unwrap_or(""), &tokens);
         e.advisor = advisor_uses(&usage);
+        // "<synthetic>" lines are written by the harness (errors and notices), not by a model
+        e.reply = e.model.as_deref() != Some("<synthetic>");
     }
     // Charge the advisor calls once, on top of the host call: totals (session, day, hour, branch, ...)
     // include them, while `host_*` keeps the host-only usage for the per-model views.
@@ -796,6 +971,9 @@ fn active_intervals(
     let mut intervals = Vec::new();
     for pair in events.windows(2) {
         let (a, b) = (&pair[0], &pair[1]);
+        if b.copied {
+            continue;
+        }
         let gap = (b.dt_utc - a.dt_utc).num_seconds();
         if gap <= 0 || gap as u64 > gap_sec {
             continue;
@@ -806,14 +984,8 @@ fn active_intervals(
         let interval_end = start + chrono::Duration::seconds(gap);
         while start < interval_end {
             let local = start.with_timezone(tz());
-            let hour_start = local
-                .with_minute(0)
-                .unwrap()
-                .with_second(0)
-                .unwrap()
-                .with_nanosecond(0)
-                .unwrap();
-            let next_hour = (hour_start + chrono::Duration::hours(1)).with_timezone(&Utc);
+            let into_hour = i64::from(local.minute() * 60 + local.second());
+            let next_hour = start + chrono::Duration::seconds(3600 - into_hour);
             let end = interval_end.min(next_hour);
             intervals.push((start, end, a.git_branch.clone()));
             start = end;
@@ -837,21 +1009,31 @@ fn build_session_days(
         by_hour_output: vec![0; 24],
         by_hour_cost: vec![0.0; 24],
         by_weekday: vec![0; 7],
+        by_hour_tokens: vec![0; 24],
         ..Default::default()
     };
+    // Formatting a timestamp is slow: keep each day's first and last event and format those once.
+    let mut spans: BTreeMap<String, (DateTime<Utc>, DateTime<Utc>)> = BTreeMap::new();
     for e in events {
-        let day = days.entry(date_key(e.dt_utc)).or_insert_with(&blank);
+        let key = date_key(e.dt_utc);
+        let day = days.entry(key.clone()).or_insert_with(&blank);
         let event_hour = e.dt_utc.with_timezone(tz()).hour() as usize;
         day.by_hour_output[event_hour] += e.tokens.output;
         day.by_hour_cost[event_hour] += e.cost_usd;
-        let ts = fmt_dt(e.dt_utc);
-        if day.start.is_empty() || ts < day.start {
-            day.start = ts.clone();
+        day.by_hour_tokens[event_hour] += e.tokens.total();
+        if let Some(plugin) = &e.plugin {
+            day.by_plugin_usage
+                .entry(plugin.clone())
+                .or_default()
+                .add(e);
         }
-        if day.end.is_empty() || ts > day.end {
-            day.end = ts;
+        if let Some(skill) = &e.skill {
+            day.by_skill_usage.entry(skill.clone()).or_default().add(e);
         }
+        let seen = spans.entry(key).or_insert((e.dt_utc, e.dt_utc));
+        *seen = (seen.0.min(e.dt_utc), seen.1.max(e.dt_utc));
         day.messages += 1;
+        day.replies += u64::from(e.reply);
         day.tokens.add(&e.tokens);
         day.cost_usd += e.cost_usd;
         for (model, messages, tokens, cost) in e.model_usage() {
@@ -889,6 +1071,12 @@ fn build_session_days(
             attr.cost_usd += e.cost_usd;
         }
     }
+    for (key, (first, last)) in spans {
+        if let Some(day) = days.get_mut(&key) {
+            day.start = fmt_dt(first);
+            day.end = fmt_dt(last);
+        }
+    }
     for (start, end, branch) in intervals {
         let day = days.entry(date_key(*start)).or_insert_with(&blank);
         let secs = (*end - *start).num_seconds().max(0) as u64;
@@ -924,11 +1112,11 @@ fn build_session_days(
             .unwrap()
             .and_hms_opt(0, 0, 0)
             .unwrap();
-        let boundary = tz()
-            .from_local_datetime(&next)
-            .single()
-            .unwrap()
-            .with_timezone(&Utc);
+        // a zone can skip or repeat midnight itself
+        let boundary = tz().from_local_datetime(&next).earliest().map_or_else(
+            || cursor + chrono::Duration::hours(1),
+            |d| d.with_timezone(&Utc),
+        );
         let stop = end.min(boundary);
         let day = days.entry(date_key(cursor)).or_insert_with(&blank);
         day.total_sec += (stop - cursor).num_seconds().max(0) as u64;
@@ -950,6 +1138,7 @@ struct DailyStat {
     active_sec_union: u64, // wall-clock union (overlapping sessions deduped)
     sessions: u64,
     messages: u64,
+    replies: u64, // model responses (`messages` counts transcript lines)
     tokens: Tokens,
     cost_usd: f64,
     by_project: BTreeMap<String, u64>, // project -> active_sec (sum)
@@ -992,8 +1181,10 @@ struct WeekdayStat {
 #[derive(Debug, Default, Serialize)]
 struct Summary {
     generated_at: String,
+    scan_from: Option<String>, // earlier history was not loaded
     gap_threshold_min: u64,
-    tz_offset: String,
+    tz_offset: String,           // the offset in force now
+    tz_offsets: Vec<(i64, i32)>, // (from unix time, offset seconds): daylight saving changes
     default_window_days: i64,
     earliest: Option<String>,
     latest: Option<String>,
@@ -1001,6 +1192,7 @@ struct Summary {
     projects: u64,
     sessions: u64,
     messages: u64,
+    replies: u64, // model responses (`messages` counts transcript lines)
     active_sec: u64,
     active_sec_union: u64,
     total_sec: u64,
@@ -1008,7 +1200,16 @@ struct Summary {
     avg_active_per_day_h: f64,
     tokens: Tokens,
     cost_usd: f64,
+    /// Recorded by Claude Code but in no transcript line; not part of `cost_usd`.
+    unattributed_usd: f64,
     cache_hit_rate: f64,
+    unpriced: Vec<Unpriced>, // models with no verified price: their tokens cost nothing above
+}
+
+#[derive(Debug, Serialize)]
+struct Unpriced {
+    model: String,
+    tokens: u64,
 }
 
 #[derive(Debug, Default, Serialize, Clone)]
@@ -1019,6 +1220,7 @@ struct NamedCount {
 
 #[derive(Debug, Default, Serialize, Clone)]
 struct BranchStat {
+    project: String,
     name: String,
     active_sec: u64,
     sessions: u64,
@@ -1050,6 +1252,9 @@ struct Report {
     runs_weekly_total: Vec<WeeklyTotal>, // week: agent hours, wall-clock hours, parallelism, what landed
     runs_heat: Vec<HeatCell>, // weekday x local hour: when agents work, and how many at once
     runs_git: git_outcomes::GitSummary, // which repos and authors the merge/commit counts cover
+    activity: Vec<Activity>,
+    agent_activity: Vec<AgentActivity>,
+    landed_daily: Vec<LandedDay>, // empty with --no-git
     #[serde(skip_serializing_if = "Option::is_none")]
     quota: Option<quota::QuotaReport>, // account-wide: ignores --project / --from / --to
 }
@@ -1154,6 +1359,27 @@ fn parse_event(v: &Value) -> Option<Event> {
     let mut content_types: Vec<String> = Vec::new();
     let mut tools: Vec<String> = Vec::new();
     let mut skills: Vec<String> = Vec::new();
+    let mut calls: Vec<(String, Waiting)> = Vec::new();
+    let turn = (typ == "system"
+        && v.get("subtype").and_then(Value::as_str) == Some("turn_duration"))
+    .then(|| {
+        // negative or longer than a day is a broken clock, not work
+        v.get("durationMs")
+            .and_then(Value::as_i64)
+            .filter(|ms| (0..=86_400_000).contains(ms))
+    });
+    let results: Vec<String> = v
+        .pointer("/message/content")
+        .and_then(Value::as_array)
+        .map(|blocks| {
+            blocks
+                .iter()
+                .filter(|b| b.get("type").and_then(Value::as_str) == Some("tool_result"))
+                .filter_map(|b| b.get("tool_use_id").and_then(Value::as_str))
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default();
     let skill = v
         .get("attributionSkill")
         .and_then(|x| x.as_str())
@@ -1181,6 +1407,11 @@ fn parse_event(v: &Value) -> Option<Event> {
                         if ct == "tool_use" {
                             if let Some(name) = c.get("name").and_then(|x| x.as_str()) {
                                 tools.push(name.to_string());
+                                if let (Some(who), Some(id)) =
+                                    (waiting_on(name), c.get("id").and_then(Value::as_str))
+                                {
+                                    calls.push((id.to_string(), who));
+                                }
                                 if name == "Skill" {
                                     if let Some(sk) =
                                         c.pointer("/input/skill").and_then(Value::as_str)
@@ -1253,6 +1484,15 @@ fn parse_event(v: &Value) -> Option<Event> {
         tool_result,
         sidechain,
         uuid: v.get("uuid").and_then(Value::as_str).map(String::from),
+        wake: typ == "user"
+            && v.pointer("/message/content")
+                .and_then(Value::as_str)
+                .is_some_and(|t| t.starts_with("<task-notification")),
+        copied: false,
+        reply: false,
+        turn,
+        calls,
+        results,
         billing_key,
         usage: v.pointer("/message/usage").cloned(),
         cost_usd: event_cost,
@@ -1276,6 +1516,8 @@ fn parse_event(v: &Value) -> Option<Event> {
 
 struct SessionMeta {
     cwd: String,
+    session_id: Option<String>, // as recorded in the transcript; a copied subagent file keeps it
+    recorded_cost: Option<f64>, // the largest `cost-state` total: the records are cumulative
     ai_title: Option<String>,
     custom_title: Option<String>,
 }
@@ -1285,6 +1527,8 @@ fn process_jsonl(path: &Path) -> Option<(SessionMeta, Vec<Event>)> {
     let reader = BufReader::new(file);
     let mut events = Vec::new();
     let mut cwd: Option<String> = None;
+    let mut session_id: Option<String> = None;
+    let mut recorded_cost: Option<f64> = None;
     let mut ai_title: Option<String> = None;
     let mut custom_title: Option<String> = None;
     for line in reader.lines().flatten() {
@@ -1300,7 +1544,15 @@ fn process_jsonl(path: &Path) -> Option<(SessionMeta, Vec<Event>)> {
                 cwd = Some(c.to_string());
             }
         }
+        if session_id.is_none() {
+            session_id = v.get("sessionId").and_then(Value::as_str).map(String::from);
+        }
         let typ = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
+        if typ == "cost-state" {
+            if let Some(c) = v.get("totalCostUSD").and_then(Value::as_f64) {
+                recorded_cost = Some(recorded_cost.map_or(c, |best: f64| best.max(c)));
+            }
+        }
         if typ == "ai-title" {
             if let Some(t) = v.get("aiTitle").and_then(|x| x.as_str()) {
                 ai_title = Some(t.to_string());
@@ -1318,6 +1570,8 @@ fn process_jsonl(path: &Path) -> Option<(SessionMeta, Vec<Event>)> {
     Some((
         SessionMeta {
             cwd: cwd.unwrap_or_default(),
+            session_id,
+            recorded_cost,
             ai_title,
             custom_title,
         },
@@ -1331,7 +1585,7 @@ fn fmt_dt(dt: DateTime<Utc>) -> String {
 }
 
 fn date_key(dt: DateTime<Utc>) -> String {
-    dt.with_timezone(tz()).format("%Y-%m-%d").to_string()
+    dt.with_timezone(tz()).date_naive().to_string() // same text as %Y-%m-%d, without parsing a format
 }
 
 fn within_range(d: &str, from: &Option<NaiveDate>, to: &Option<NaiveDate>) -> bool {
@@ -1352,40 +1606,33 @@ fn within_range(d: &str, from: &Option<NaiveDate>, to: &Option<NaiveDate>) -> bo
     true
 }
 
-fn anonymize_report(r: &mut Report) {
-    // session.file (full filesystem path) + session.title (potentially identifying)
-    let mut title_counter = 0u64;
-    let mut titles = BTreeMap::new();
-    for session in &mut r.sessions {
-        if session.title.is_some() {
-            title_counter += 1;
-            session.title = Some(format!("Session {:04}", title_counter));
-        }
-        titles.insert(session.file.clone(), session.title.clone());
-        session.file.clear();
-    }
-    for day in &mut r.session_days {
-        day.session.title = titles.get(&day.session.file).cloned().flatten();
-        day.session.file.clear();
-    }
-    // git author emails identify the person: a public demo must not carry them
-    r.runs_git.authors.clear();
-    // project.cwd (raw cwd not affected by --merge)
-    for p in &mut r.projects {
-        p.cwd = None;
-    }
-    // branches: keep universal names (main/master/develop/HEAD), anonymize the rest
-    let universal: std::collections::HashSet<&str> = ["main", "master", "develop", "HEAD", ""]
-        .iter()
-        .copied()
-        .collect();
-    let mut branch_counter = 0u64;
-    for b in &mut r.by_branch {
-        if !universal.contains(b.name.as_str()) {
-            branch_counter += 1;
-            b.name = format!("branch-{:02}", branch_counter);
+/// Project activity cut at local midnight, merged, and rounded to whole minutes.
+fn activity(
+    by_start_day: &BTreeMap<(String, String), Vec<(DateTime<Utc>, DateTime<Utc>)>>,
+    tz: &impl Offsets,
+    window: (Option<NaiveDate>, Option<NaiveDate>),
+) -> Vec<Activity> {
+    let mut days: BTreeMap<(i64, &str), Vec<(i64, i64)>> = BTreeMap::new();
+    for ((project, _), intervals) in by_start_day {
+        let segs: Vec<(i64, i64)> = intervals
+            .iter()
+            .map(|(a, b)| (a.timestamp(), b.timestamp()))
+            .collect();
+        for (day, piece) in split_by_local_day(&segs, tz) {
+            days.entry((day, project)).or_default().push(piece);
         }
     }
+    days.into_iter()
+        .filter_map(|((day, project), seconds)| {
+            let date = local_day(day, window)?;
+            let intervals: Vec<(i64, i64)> = to_minutes(merge_intervals(seconds)).collect();
+            (!intervals.is_empty()).then(|| Activity {
+                date,
+                project: project.to_string(),
+                intervals,
+            })
+        })
+        .collect()
 }
 
 fn compute_union(mut ivs: Vec<(DateTime<Utc>, DateTime<Utc>)>) -> u64 {
@@ -1471,9 +1718,10 @@ const LOCAL_COMMANDS: &[&str] = &[
 
 #[derive(Debug, Clone, Serialize)]
 struct Run {
-    date: String, // scan-tz date of the prompt
-    start: i64,   // prompt time, unix seconds
-    dur_sec: u64, // active time: gaps between consecutive events are capped (see `step_cap`)
+    date: String,             // scan-tz date of the prompt
+    start: i64,               // prompt time, unix seconds
+    dur_sec: u64, // the harness's own turn times where recorded, else capped gaps (see `step_cap`)
+    dur_source: &'static str, // "recorded", "gaps" or "mixed"
     trigger: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     skills: Vec<String>, // every Skill the agent invoked during the run
@@ -1489,7 +1737,10 @@ struct Run {
 struct RunBuild {
     run: Run,
     segs: Vec<(i64, i64)>, // active segments in unix seconds, for concurrency
-    session: String,       // "<project folder>/<session id>": ties subagent work to its parent run
+    copied: bool,          // the prompt is a copy of one in another transcript
+    /// From each `Agent` / `Task` / `Workflow` call to its result (`i64::MAX` if it never came).
+    child_waits: Vec<(i64, i64)>,
+    session: String, // "<project folder>/<session id>": ties subagent work to its parent run
 }
 
 /// Active time of one subagent transcript, tied to the main session that spawned it.
@@ -1505,6 +1756,7 @@ struct Tick {
     t: i64,            // unix seconds
     bash: bool,        // an assistant line that called the Bash tool
     tool_result: bool, // a user line answering a tool call
+    wake: bool,        // see `Event::wake`
 }
 
 impl Tick {
@@ -1513,6 +1765,7 @@ impl Tick {
             t: e.dt_utc.timestamp(),
             bash: e.tools.iter().any(|n| n == "Bash"),
             tool_result: e.tool_result,
+            wake: e.wake,
         }
     }
 }
@@ -1543,6 +1796,13 @@ fn steps(ticks: &[Tick], gap_sec: i64) -> Vec<(i64, i64)> {
 
 #[derive(Default)]
 struct RunAcc {
+    copied: bool,
+    /// (ticks before the record, its time, its length) for each `turn_duration` in the run
+    turns: Vec<(usize, i64, Option<i64>)>,
+    asked: HashMap<String, i64>, // open questions to the user: tool_use id -> when
+    spawned: HashMap<String, i64>, // open subagent / workflow calls: tool_use id -> when
+    child_waits: Vec<(i64, i64)>,
+    waits: Vec<(i64, i64)>, // answered ones
     uuid: Option<String>,
     command: Option<String>,
     ticks: Vec<Tick>,
@@ -1553,6 +1813,56 @@ struct RunAcc {
 }
 
 /// Rebuild the runs of one transcript. Pure: no timezone, no globals.
+/// When the agent was working during one run. A turn that ends in a `turn_duration` record counts
+/// that measured stretch, less the time the user took to answer a question; a turn without one is
+/// estimated from the gaps between its lines. The idle time between turns belongs to neither.
+fn run_segments(
+    ticks: &[Tick],
+    turns: &[(usize, i64, Option<i64>)],
+    waits: &[(i64, i64)],
+    gap_sec: i64,
+) -> (Vec<(i64, i64)>, &'static str) {
+    let mut segs = Vec::new();
+    let (mut recorded, mut guessed) = (false, false);
+    let (mut done, mut floor) = (0, ticks[0].t);
+    for &(upto, at, ms) in turns {
+        match ms {
+            Some(ms) => {
+                recorded = true;
+                let start = (at - ms / 1000).max(floor);
+                // A record covers its own turn only. If the run was woken again before the recorded
+                // stretch began, what came before that wake is an earlier turn with no record.
+                let woken = (done + 1..upto)
+                    .rev()
+                    .find(|&i| ticks[i].wake && ticks[i].t <= start + 5);
+                if let Some(i) = woken {
+                    guessed |= i - done > 1;
+                    segs.extend(steps(&ticks[done..i], gap_sec));
+                }
+                if at > start {
+                    segs.extend(subtract_intervals((start, at), waits));
+                }
+            }
+            None => {
+                guessed |= upto - done > 1;
+                segs.extend(steps(&ticks[done..upto], gap_sec));
+            }
+        }
+        (done, floor) = (upto, at);
+    }
+    if ticks.len() - done > 1 {
+        guessed = true;
+        segs.extend(steps(&ticks[done..], gap_sec));
+    }
+    let source = match (recorded, guessed) {
+        (true, false) => "recorded",
+        (true, true) => "mixed",
+        (false, _) => "gaps",
+    };
+    segs.retain(|(a, z)| z > a);
+    (merge_intervals(segs), source)
+}
+
 fn build_runs(events: &[Event], gap_sec: i64, exclude: &[String]) -> Vec<RunBuild> {
     let mut out = Vec::new();
     let mut cur: Option<RunAcc> = None;
@@ -1573,7 +1883,7 @@ fn build_runs(events: &[Event], gap_sec: i64, exclude: &[String]) -> Vec<RunBuil
             .clone()
             .or_else(|| a.skills.first().cloned())
             .unwrap_or_else(|| PLAIN_PROMPT.to_string());
-        let segs = steps(&a.ticks, gap_sec);
+        let (segs, dur_source) = run_segments(&a.ticks, &a.turns, &a.waits, gap_sec);
         let dur: u64 = segs.iter().map(|(s, z)| (z - s) as u64).sum();
         let mut skills: Vec<String> = Vec::new();
         for s in a.skills {
@@ -1582,11 +1892,16 @@ fn build_runs(events: &[Event], gap_sec: i64, exclude: &[String]) -> Vec<RunBuil
             }
         }
         let start = a.ticks[0].t;
+        let mut child_waits = a.child_waits;
+        child_waits.extend(a.spawned.values().map(|&since| (since, i64::MAX)));
+        child_waits.sort_unstable();
         out.push(RunBuild {
+            child_waits,
             run: Run {
                 date: String::new(),
                 start,
                 dur_sec: dur,
+                dur_source,
                 trigger,
                 skills,
                 interrupts: a.interrupts,
@@ -1595,11 +1910,15 @@ fn build_runs(events: &[Event], gap_sec: i64, exclude: &[String]) -> Vec<RunBuil
                 uuid: a.uuid,
                 events: a.ticks.len(),
             },
+            copied: a.copied,
             segs,
             session: String::new(),
         });
     };
     for e in events {
+        if let (false, Some(ms), Some(a)) = (e.sidechain, e.turn, cur.as_mut()) {
+            a.turns.push((a.ticks.len(), e.dt_utc.timestamp(), ms));
+        }
         if e.sidechain || e.role == Role::Other {
             continue;
         }
@@ -1607,6 +1926,7 @@ fn build_runs(events: &[Event], gap_sec: i64, exclude: &[String]) -> Vec<RunBuil
             finish(cur.take(), &mut out);
             cur = Some(RunAcc {
                 uuid: e.uuid.clone(),
+                copied: e.copied,
                 command: e.command.clone(),
                 ticks: vec![Tick::of(e)],
                 ..Default::default()
@@ -1615,6 +1935,21 @@ fn build_runs(events: &[Event], gap_sec: i64, exclude: &[String]) -> Vec<RunBuil
         }
         let Some(a) = cur.as_mut() else { continue };
         a.ticks.push(Tick::of(e));
+        let at = e.dt_utc.timestamp();
+        for (id, who) in &e.calls {
+            match who {
+                Waiting::User => a.asked.insert(id.clone(), at),
+                Waiting::Child => a.spawned.insert(id.clone(), at),
+            };
+        }
+        for id in &e.results {
+            if let Some(since) = a.asked.remove(id) {
+                a.waits.push((since, at));
+            }
+            if let Some(since) = a.spawned.remove(id) {
+                a.child_waits.push((since, at));
+            }
+        }
         a.ended_by_interrupt = e.interrupted;
         if e.interrupted {
             a.interrupts += 1;
@@ -1637,7 +1972,7 @@ fn dedupe_runs(runs: Vec<RunBuild>) -> Vec<RunBuild> {
         match r.run.uuid.clone() {
             Some(u) => match by_uuid.get(&u) {
                 Some(&i) => {
-                    if r.run.events > out[i].run.events {
+                    if (r.run.events, !r.copied) > (out[i].run.events, !out[i].copied) {
                         out[i] = r;
                     }
                 }
@@ -1819,14 +2154,13 @@ fn weekly_triggers(runs: &[Run]) -> Vec<WeeklyTrigger> {
 /// Gap-capped active segments of one transcript, from every user/assistant line (a subagent's own
 /// lines are all sidechain, so unlike `build_runs` nothing is skipped on that account).
 fn agent_segments(events: &[Event], gap_sec: i64) -> Vec<(i64, i64)> {
-    let ticks: Vec<Tick> = events
-        .iter()
-        .filter(|e| e.role != Role::Other)
-        .map(Tick::of)
-        .collect();
+    let seen: Vec<&Event> = events.iter().filter(|e| e.role != Role::Other).collect();
+    let ticks: Vec<Tick> = seen.iter().map(|e| Tick::of(e)).collect();
     steps(&ticks, gap_sec)
         .into_iter()
-        .filter(|(a, z)| z > a)
+        .zip(seen.windows(2))
+        .filter(|&((a, z), pair)| z > a && !pair[1].copied)
+        .map(|(segment, _)| segment)
         .collect()
 }
 
@@ -1900,9 +2234,9 @@ fn sweep(segs: &[(i64, i64)]) -> (i64, i64, i32) {
     (total, union, peak.max(0))
 }
 
-fn week_of_epoch(t: i64, tz: &FixedOffset) -> String {
-    DateTime::from_timestamp(t, 0)
-        .map(|d| week_start(&d.with_timezone(tz).format("%Y-%m-%d").to_string()))
+fn week_of_epoch(t: i64, tz: &impl Offsets) -> String {
+    tz.date_at(t)
+        .map(|d| week_start(&d.to_string()))
         .unwrap_or_default()
 }
 
@@ -1917,38 +2251,66 @@ struct WeekSegs {
 
 /// Per week: agent hours, wall-clock hours with any agent working, and how many ran at once, for the
 /// main sessions alone and again counting subagents. A segment belongs to the week it starts in.
-fn weekly_totals(
-    builds: &[RunBuild],
-    subs: &[SubWork],
-    tz: &FixedOffset,
-    outcomes: &git_outcomes::Outcomes,
-) -> Vec<WeeklyTotal> {
-    let mut cut: BTreeMap<&str, Vec<(i64, i64)>> = BTreeMap::new();
+/// For each run, when its main agent was really working: the run's own time, less the stretches in
+/// which it was waiting for a subagent call *and* that session's subagents were working. A
+/// background call returns at once, so both count; a wait nothing else covers stays with the main
+/// agent, so no time is lost when a subagent transcript is silent or missing.
+fn main_working(builds: &[RunBuild], subs: &[SubWork]) -> Vec<Vec<(i64, i64)>> {
+    let mut busy: BTreeMap<&str, Vec<(i64, i64)>> = BTreeMap::new();
     for s in subs {
-        cut.entry(s.session.as_str())
+        busy.entry(s.session.as_str())
             .or_default()
             .extend(s.segs.iter().copied());
     }
-    let cut: BTreeMap<&str, Vec<(i64, i64)>> = cut
+    let busy: BTreeMap<&str, Vec<(i64, i64)>> = busy
         .into_iter()
         .map(|(k, v)| (k, merge_intervals(v)))
         .collect();
+    builds
+        .iter()
+        .map(|b| {
+            let segs = b.segs.iter().copied().filter(|(a, z)| z > a);
+            let Some(busy) = busy.get(b.session.as_str()) else {
+                return segs.collect();
+            };
+            // waiting while a subagent worked = each wait minus the part of it no subagent covers
+            let covered: Vec<(i64, i64)> = merge_intervals(b.child_waits.clone())
+                .into_iter()
+                .flat_map(|wait| subtract_intervals(wait, &subtract_intervals(wait, busy)))
+                .collect();
+            segs.flat_map(|seg| subtract_intervals(seg, &covered))
+                .collect()
+        })
+        .collect()
+}
+
+fn w_of<'a>(
+    weeks: &'a mut BTreeMap<String, WeekSegs>,
+    at: i64,
+    tz: &impl Offsets,
+) -> &'a mut WeekSegs {
+    weeks.entry(week_of_epoch(at, tz)).or_default()
+}
+
+fn weekly_totals(
+    builds: &[RunBuild],
+    subs: &[SubWork],
+    tz: &impl Offsets,
+    outcomes: &git_outcomes::Outcomes,
+) -> Vec<WeeklyTotal> {
     let mut weeks: BTreeMap<String, WeekSegs> = BTreeMap::new();
-    for b in builds {
+    for (b, working_segs) in builds.iter().zip(main_working(builds, subs)) {
         weeks.entry(week_start(&b.run.date)).or_default().runs += 1;
-        let parent_cut = cut.get(b.session.as_str());
         let tracked = outcomes.tracked.contains(&b.run.project);
         for &(a, z) in b.segs.iter().filter(|(a, z)| z > a) {
-            let w = weeks.entry(week_of_epoch(a, tz)).or_default();
-            w.main.push((a, z));
-            let working = match parent_cut {
-                Some(c) => subtract_intervals((a, z), c),
-                None => vec![(a, z)],
-            };
+            w_of(&mut weeks, a, tz).main.push((a, z));
+        }
+        for &(a, z) in &working_segs {
+            let w = w_of(&mut weeks, a, tz);
             if tracked {
-                w.tracked.extend(working.iter().copied());
+                w.tracked.push((a, z));
             }
-            w.all.extend(working);
+            w.all.push((a, z));
         }
     }
     for s in subs {
@@ -2018,32 +2380,86 @@ fn weekly_totals(
 /// Every interval in which an agent was working, subagents included. A main session that is only waiting
 /// on its own subagents is dropped while they work, the same rule `weekly_totals` applies.
 fn working_threads(builds: &[RunBuild], subs: &[SubWork]) -> Vec<(i64, i64)> {
-    let mut cut: BTreeMap<&str, Vec<(i64, i64)>> = BTreeMap::new();
-    for s in subs {
-        cut.entry(s.session.as_str())
-            .or_default()
-            .extend(s.segs.iter().copied());
-    }
-    let cut: BTreeMap<&str, Vec<(i64, i64)>> = cut
-        .into_iter()
-        .map(|(k, v)| (k, merge_intervals(v)))
-        .collect();
-    let mut out = Vec::new();
-    for b in builds {
-        let parent_cut = cut.get(b.session.as_str());
-        for &(a, z) in b.segs.iter().filter(|(a, z)| z > a) {
-            match parent_cut {
-                Some(c) => out.extend(subtract_intervals((a, z), c)),
-                None => out.push((a, z)),
-            }
-        }
-    }
+    let mut out: Vec<(i64, i64)> = main_working(builds, subs).concat();
     out.extend(
         subs.iter()
             .flat_map(|s| s.segs.iter().copied())
             .filter(|(a, z)| z > a),
     );
     out
+}
+
+/// One list per (day, project, main or sub) of when that kind of agent worked. Intervals of one
+/// thread are merged; different threads are kept apart, so their lengths add up to agent time.
+fn agent_activity(
+    builds: &[RunBuild],
+    subs: &[SubWork],
+    tz: &impl Offsets,
+    window: (Option<NaiveDate>, Option<NaiveDate>),
+) -> Vec<AgentActivity> {
+    let mains = builds
+        .iter()
+        .zip(main_working(builds, subs))
+        .map(|(b, segs)| (b.run.project.as_str(), "main", segs));
+    let children = subs
+        .iter()
+        .map(|s| (s.project.as_str(), "sub", s.segs.clone()));
+    let mut days: BTreeMap<(i64, &str, &str), Vec<(i64, i64)>> = BTreeMap::new();
+    for (project, kind, segs) in mains.chain(children) {
+        let mut own: BTreeMap<i64, Vec<(i64, i64)>> = BTreeMap::new();
+        for (day, piece) in split_by_local_day(&segs, tz) {
+            own.entry(day).or_default().push(piece);
+        }
+        for (day, pieces) in own {
+            days.entry((day, project, kind))
+                .or_default()
+                .extend(to_minutes(merge_intervals(pieces)));
+        }
+    }
+    days.into_iter()
+        .filter_map(|((day, project, kind), mut intervals)| {
+            let date = local_day(day, window)?;
+            intervals.sort_unstable();
+            (!intervals.is_empty()).then(|| AgentActivity {
+                date,
+                project: project.to_string(),
+                kind,
+                intervals,
+            })
+        })
+        .collect()
+}
+
+const DAY_SEC: i64 = 86_400;
+
+/// Cut unix-second intervals at local midnight: (day number, wall-clock seconds within that day).
+/// Cut by the hour, so an interval across a daylight saving change keeps its true length.
+fn split_by_local_day(segs: &[(i64, i64)], tz: &impl Offsets) -> Vec<(i64, (i64, i64))> {
+    let mut out = Vec::new();
+    for &seg in segs {
+        for (_, _, (a, z)) in split_by_local_hour(seg, tz) {
+            let wall = tz.wall(a);
+            let day = wall.div_euclid(DAY_SEC);
+            let from = wall - day * DAY_SEC;
+            out.push((day, (from, from + (z - a))));
+        }
+    }
+    out
+}
+
+/// Seconds of a day rounded to whole minutes; what rounds to nothing is dropped.
+fn to_minutes(seconds: Vec<(i64, i64)>) -> impl Iterator<Item = (i64, i64)> {
+    seconds
+        .into_iter()
+        .map(|(a, b)| ((a + 30) / 60, (b + 30) / 60))
+        .filter(|(a, b)| b > a)
+}
+
+/// The date of a day number, unless it falls outside the report's window.
+fn local_day(day: i64, window: (Option<NaiveDate>, Option<NaiveDate>)) -> Option<String> {
+    let date = DateTime::from_timestamp(day * DAY_SEC, 0)?.date_naive();
+    let outside = window.0.is_some_and(|f| date < f) || window.1.is_some_and(|t| date > t);
+    (!outside).then(|| date.to_string())
 }
 
 /// One cell of the weekday x hour heatmap: agent work that started in that local hour of that weekday.
@@ -2057,12 +2473,12 @@ struct HeatCell {
 }
 
 /// Split one interval at local hour boundaries, tagging each piece with its local (weekday, hour).
-fn split_by_local_hour(seg: (i64, i64), tz: &FixedOffset) -> Vec<(u8, u8, (i64, i64))> {
-    let off = tz.local_minus_utc() as i64;
+fn split_by_local_hour(seg: (i64, i64), tz: &impl Offsets) -> Vec<(u8, u8, (i64, i64))> {
     let (mut a, end) = seg;
     let mut out = Vec::new();
     while a < end {
-        let local = a + off;
+        let local = tz.wall(a);
+        let off = local - a;
         // the next local hour boundary, expressed back in unix seconds; always after `a`
         let next = (local.div_euclid(3600) + 1) * 3600 - off;
         let z = end.min(next);
@@ -2080,7 +2496,7 @@ fn split_by_local_hour(seg: (i64, i64), tz: &FixedOffset) -> Vec<(u8, u8, (i64, 
 
 /// All 168 weekday x hour cells. Each cell's parallelism is computed from the pieces that fell in it,
 /// so the same sweep as the weekly chart applies within the cell.
-fn heatmap(threads: &[(i64, i64)], tz: &FixedOffset) -> Vec<HeatCell> {
+fn heatmap(threads: &[(i64, i64)], tz: &impl Offsets) -> Vec<HeatCell> {
     let mut cells: BTreeMap<(u8, u8), Vec<(i64, i64)>> = BTreeMap::new();
     for &seg in threads.iter().filter(|(a, z)| z > a) {
         for (wd, h, piece) in split_by_local_hour(seg, tz) {
@@ -2106,12 +2522,42 @@ fn heatmap(threads: &[(i64, i64)], tz: &FixedOffset) -> Vec<HeatCell> {
         .collect()
 }
 
+/// `--quota-only`: what a scheduled job runs often, so that no sample is lost between reports.
+fn quota_only() -> Result<()> {
+    let home = dirs_home().context("HOME is not set")?;
+    let q = quota::load(&home);
+    for note in &q.warnings {
+        eprintln!("warning: quota: {note}");
+    }
+    let now = Utc::now().timestamp();
+    let level = |window: &str| {
+        q.series
+            .get(window)
+            .and_then(|s| s.last())
+            .filter(|i| i.reset > now)
+            .map_or("-".to_string(), |i| format!("{:.0}%", i.level))
+    };
+    println!(
+        "quota: week {} · 5h {} · fable {}",
+        level("week"),
+        level("5h"),
+        level("fable")
+    );
+    Ok(())
+}
+
 fn run() -> Result<()> {
     let args = Args::parse();
+    if let Some(command) = args.command {
+        return schedule::run(command);
+    }
     let parsed_tz = parse_tz(&args.tz).context("--tz parse")?;
     TZ.set(parsed_tz).expect("TZ init");
     let merges = parse_merges(&args.merge);
 
+    if args.quota_only {
+        return quota_only();
+    }
     let projects_dir = expand_tilde(&args.dir);
     if !projects_dir.is_dir() {
         anyhow::bail!("Projects dir not found: {}", projects_dir.display());
@@ -2138,18 +2584,10 @@ fn run() -> Result<()> {
         from = today.checked_sub_signed(chrono::Duration::days(args.days));
     }
 
-    let mut loaded = Vec::new();
-    for jsonl in WalkDir::new(&projects_dir)
-        .into_iter()
-        .filter_map(|e| e.ok())
-        .filter(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
-    {
-        if let Some((meta, events)) = process_jsonl(jsonl.path()) {
-            loaded.push((jsonl.into_path(), meta, events));
-        }
-    }
-    loaded.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut loaded = scan::scan(&projects_dir, scan::thread_count());
+    let shared = deduplicate_events(&mut loaded);
     deduplicate_usage(&mut loaded);
+    let unattributed = reconcile::unattributed(&loaded, &shared, (from, to));
 
     // Per-project aggregates
     let mut projects: BTreeMap<String, ProjectStat> = BTreeMap::new();
@@ -2165,11 +2603,13 @@ fn run() -> Result<()> {
     let mut by_mcp_server: BTreeMap<String, u64> = BTreeMap::new();
     let mut by_content: BTreeMap<String, u64> = BTreeMap::new();
     let mut by_stop_reason: BTreeMap<String, u64> = BTreeMap::new();
-    let mut by_branch: BTreeMap<String, BranchStat> = BTreeMap::new();
+    // keyed by (project, branch): every repo has its own "main"
+    let mut by_branch: BTreeMap<(String, String), BranchStat> = BTreeMap::new();
 
     let mut grand_active = 0u64;
     let mut grand_total = 0u64;
     let mut grand_msgs = 0u64;
+    let mut grand_replies = 0u64;
     let mut grand_tokens = Tokens::default();
     let mut grand_cost = 0.0;
     let mut unpriced_models: BTreeMap<String, u64> = BTreeMap::new();
@@ -2293,7 +2733,7 @@ fn run() -> Result<()> {
         }
         let mut intervals = active_intervals(&events, gap_sec);
         intervals.retain(|(start, _, _)| within_range(&date_key(*start), &from, &to));
-        events.retain(|e| within_range(&date_key(e.dt_utc), &from, &to));
+        events.retain(|e| !e.copied && within_range(&date_key(e.dt_utc), &from, &to));
         if events.is_empty() && intervals.is_empty() {
             continue;
         }
@@ -2317,6 +2757,7 @@ fn run() -> Result<()> {
         let mut sess_cost = 0.0;
         let mut sess_models: BTreeMap<String, ()> = BTreeMap::new();
         let mut sess_msgs = 0u64;
+        let mut sess_replies = 0u64;
         let mut sess_by_hour = [0u64; 24];
         let mut sess_by_hour_output = [0u64; 24];
         let mut sess_by_hour_cost = [0f64; 24];
@@ -2378,6 +2819,7 @@ fn run() -> Result<()> {
         // per-event aggregates (messages, tokens, attribution)
         for e in &events {
             sess_msgs += 1;
+            sess_replies += u64::from(e.reply);
             for (m, _, t, _) in e.model_usage() {
                 let m = m.unwrap_or_default();
                 if t.total() > 0 && pricing(&m, 0).is_none() {
@@ -2476,6 +2918,7 @@ fn run() -> Result<()> {
                 ..Default::default()
             });
             day.messages += 1;
+            day.replies += u64::from(e.reply);
             day.tokens.add(&e.tokens);
             day.cost_usd += c;
         }
@@ -2514,8 +2957,10 @@ fn run() -> Result<()> {
             active_sec: active,
             total_sec: total,
             messages: sess_msgs,
+            replies: sess_replies,
             tokens: sess_tokens,
             cost_usd: sess_cost,
+            unattributed_usd: unattributed.get(&jsonl_path).copied().unwrap_or(0.0),
             models: sess_models.into_keys().collect(),
             by_hour: sess_by_hour.to_vec(),
             by_hour_output: sess_by_hour_output.to_vec(),
@@ -2528,13 +2973,17 @@ fn run() -> Result<()> {
             by_stop_reason: sess_by_stop,
             by_branch: sess_by_branch_serial,
             by_model: sess_by_model_attr,
+            by_hour_tokens: Vec::new(),
+            by_plugin_usage: BTreeMap::new(),
+            by_skill_usage: BTreeMap::new(),
         });
 
-        session_days.extend(build_session_days(
-            sessions.last().unwrap(),
-            &events,
-            &intervals,
-        ));
+        let mut slices = build_session_days(sessions.last().unwrap(), &events, &intervals);
+        // the record has no date: the shortfall goes on the session's last day
+        if let Some(last) = slices.last_mut() {
+            last.session.unattributed_usd = sessions.last().map_or(0.0, |s| s.unattributed_usd);
+        }
+        session_days.extend(slices);
 
         // project aggregate
         let p = projects
@@ -2550,6 +2999,7 @@ fn run() -> Result<()> {
         p.total_sec += total;
         p.sessions += 1;
         p.messages += sess_msgs;
+        p.replies += sess_replies;
         p.tokens.add(&sess_tokens);
         p.cost_usd += sess_cost;
         for i in 0..24 {
@@ -2566,7 +3016,9 @@ fn run() -> Result<()> {
         }
         // merge sess_by_branch into global by_branch (one session counted per branch touched)
         for (br, (a_sec, msgs, tks, cst)) in &sess_by_branch {
-            let bs = by_branch.entry(br.clone()).or_insert_with(|| BranchStat {
+            let key = (project_name.clone(), br.clone());
+            let bs = by_branch.entry(key).or_insert_with(|| BranchStat {
+                project: project_name.clone(),
                 name: br.clone(),
                 ..Default::default()
             });
@@ -2612,6 +3064,7 @@ fn run() -> Result<()> {
         grand_active += active;
         grand_total += total;
         grand_msgs += sess_msgs;
+        grand_replies += sess_replies;
         grand_tokens.add(&sess_tokens);
         grand_cost += sess_cost;
         if earliest.is_none() || start < earliest.unwrap() {
@@ -2632,12 +3085,12 @@ fn run() -> Result<()> {
         }
     }
     // per-(project, day) union -> attach to daily.union_by_project AND ProjectStat.active_sec_union
-    for ((proj, dk), ivs) in intervals_by_proj_day {
-        let u = compute_union(ivs);
-        if let Some(d) = daily.get_mut(&dk) {
+    for ((proj, dk), ivs) in &intervals_by_proj_day {
+        let u = compute_union(ivs.clone());
+        if let Some(d) = daily.get_mut(dk) {
             d.union_by_project.insert(proj.clone(), u);
         }
-        if let Some(p) = projects.get_mut(&proj) {
+        if let Some(p) = projects.get_mut(proj) {
             p.active_sec_union += u;
         }
     }
@@ -2665,8 +3118,14 @@ fn run() -> Result<()> {
             .with_timezone(tz())
             .format("%Y-%m-%d %H:%M:%S")
             .to_string(),
+        scan_from: from.map(|d| d.to_string()),
         gap_threshold_min: args.gap,
-        tz_offset: tz().to_string(),
+        tz_offset: tz().offset_at(Utc::now().timestamp()).to_string(),
+        tz_offsets: zone::changes(
+            tz(),
+            earliest.unwrap_or_else(Utc::now).timestamp() - 7 * 86_400,
+            latest.unwrap_or_else(Utc::now).timestamp() + 14 * 86_400,
+        ),
         default_window_days: args.default_window_days,
         earliest: earliest.map(|d| d.with_timezone(tz()).format("%Y-%m-%d").to_string()),
         latest: latest.map(|d| d.with_timezone(tz()).format("%Y-%m-%d").to_string()),
@@ -2674,6 +3133,7 @@ fn run() -> Result<()> {
         projects: projects.len() as u64,
         sessions: sessions.len() as u64,
         messages: grand_msgs,
+        replies: grand_replies,
         active_sec: grand_active,
         active_sec_union: grand_union,
         total_sec: grand_total,
@@ -2689,7 +3149,15 @@ fn run() -> Result<()> {
         },
         tokens: grand_tokens,
         cost_usd: grand_cost,
+        unattributed_usd: sessions.iter().map(|s| s.unattributed_usd).sum(),
         cache_hit_rate,
+        unpriced: unpriced_models
+            .iter()
+            .map(|(model, &tokens)| Unpriced {
+                model: model.clone(),
+                tokens,
+            })
+            .collect(),
     };
 
     // build sorted vectors
@@ -2765,17 +3233,32 @@ fn run() -> Result<()> {
         runs_weekly: Vec::new(),
         runs_weekly_total: weekly_totals(&run_builds, &sub_work, tz(), &outcomes),
         runs_heat: heatmap(&working_threads(&run_builds, &sub_work), tz()),
+        activity: activity(&intervals_by_proj_day, tz(), (from, to)),
+        agent_activity: agent_activity(&run_builds, &sub_work, tz(), (from, to)),
+        landed_daily: outcomes
+            .daily
+            .into_iter()
+            .map(|((date, project), o)| LandedDay {
+                date,
+                project,
+                prs: o.merged_prs,
+                other_merges: o.other_merges,
+                commits: o.commits,
+            })
+            .collect(),
         runs_git: outcomes.summary,
         runs: Vec::new(),
         quota: (!args.no_quota && !args.anonymize)
             .then(dirs_home)
             .flatten()
-            .map(|home| quota::QuotaReport {
-                costs_complete: args.project.is_empty(),
-                ..quota::load(&home)
+            .map(|home| {
+                let mut q = quota::load(&home);
+                q.costs_complete = args.project.is_empty();
+                q.forecast = quota::forecast(&q, Utc::now().timestamp());
+                q
             }),
     };
-    for note in report.quota.iter().flat_map(|q| &q.notes) {
+    for note in report.quota.iter().flat_map(|q| &q.warnings) {
         eprintln!("warning: quota: {note}");
     }
     report.runs = run_builds.into_iter().map(|b| b.run).collect();
@@ -2783,7 +3266,12 @@ fn run() -> Result<()> {
     report.runs_weekly = weekly_triggers(&report.runs);
 
     if args.anonymize {
-        anonymize_report(&mut report);
+        let labels = merges
+            .iter()
+            .filter(|m| m.explicit)
+            .map(|m| m.label.clone())
+            .collect();
+        anonymize::anonymize(&mut report, labels);
     }
 
     let fmt = args.format.to_lowercase();
@@ -2804,8 +3292,11 @@ fn run() -> Result<()> {
     }
 
     if want_html {
-        let html =
-            REPORT_HTML_TEMPLATE.replace("/*__CC_STATS_DATA__*/null", &json_for_script(&report)?);
+        let html = REPORT_HTML_TEMPLATE.replacen(
+            "/*__CC_STATS_PAYLOAD__*/",
+            &payload::encode(&report)?,
+            1,
+        );
         let p = args.out.join("report.html");
         fs::write(&p, &html)?;
         println!("wrote {}", p.display());
@@ -2825,49 +3316,58 @@ fn run() -> Result<()> {
 }
 
 fn write_csv(out: &Path, r: &Report) -> Result<()> {
-    let mut f = File::create(out.join("daily.csv"))?;
-    writeln!(f, "date,active_sec,messages,sessions,cost_usd,tokens_total")?;
+    let mut f = BufWriter::new(File::create(out.join("daily.csv"))?);
+    writeln!(
+        f,
+        "date,active_sec,messages,sessions,cost_usd,tokens_total,replies"
+    )?;
     for d in &r.daily {
         writeln!(
             f,
-            "{},{},{},{},{:.4},{}",
+            "{},{},{},{},{:.4},{},{}",
             d.date,
             d.active_sec,
             d.messages,
             d.sessions,
             d.cost_usd,
-            d.tokens.total()
+            d.tokens.total(),
+            d.replies
         )?;
     }
 
-    let mut f = File::create(out.join("projects.csv"))?;
+    f.flush()?;
+
+    let mut f = BufWriter::new(File::create(out.join("projects.csv"))?);
     writeln!(
         f,
-        "project,active_sec,total_sec,sessions,messages,cost_usd,tokens_total"
+        "project,active_sec,total_sec,sessions,messages,cost_usd,tokens_total,replies"
     )?;
     for p in &r.projects {
         writeln!(
             f,
-            "{:?},{},{},{},{},{:.4},{}",
+            "{:?},{},{},{},{},{:.4},{},{}",
             p.name,
             p.active_sec,
             p.total_sec,
             p.sessions,
             p.messages,
             p.cost_usd,
-            p.tokens.total()
+            p.tokens.total(),
+            p.replies
         )?;
     }
 
-    let mut f = File::create(out.join("sessions.csv"))?;
+    f.flush()?;
+
+    let mut f = BufWriter::new(File::create(out.join("sessions.csv"))?);
     writeln!(
         f,
-        "project,session_id,start,end,active_sec,total_sec,messages,cost_usd,tokens_total"
+        "project,session_id,start,end,active_sec,total_sec,messages,cost_usd,tokens_total,replies"
     )?;
     for s in &r.sessions {
         writeln!(
             f,
-            "{:?},{},{},{},{},{},{},{:.4},{}",
+            "{:?},{},{},{},{},{},{},{:.4},{},{}",
             s.project,
             s.session_id,
             s.start,
@@ -2876,9 +3376,11 @@ fn write_csv(out: &Path, r: &Report) -> Result<()> {
             s.total_sec,
             s.messages,
             s.cost_usd,
-            s.tokens.total()
+            s.tokens.total(),
+            s.replies
         )?;
     }
+    f.flush()?;
     println!(
         "wrote {}/daily.csv projects.csv sessions.csv",
         out.display()
@@ -2997,6 +3499,139 @@ mod run_tests {
     use super::*;
     use serde_json::json;
 
+    /// Events the way the parser builds them, `t` seconds after the run's prompt.
+    fn row(t: i64, mut v: Value) -> Event {
+        v["timestamp"] = DateTime::from_timestamp(1_800_000_000 + t, 0)
+            .unwrap()
+            .to_rfc3339()
+            .into();
+        parse_event(&v).unwrap()
+    }
+    fn says(t: i64) -> Event {
+        row(t, json!({"type": "assistant", "message": {"content": []}}))
+    }
+    fn asks(t: i64, tool: &str, id: &str) -> Event {
+        row(
+            t,
+            json!({"type": "assistant", "message": {"content":
+                [{"type": "tool_use", "id": id, "name": tool, "input": {}}]}}),
+        )
+    }
+    fn answered(t: i64, id: &str) -> Event {
+        row(
+            t,
+            json!({"type": "user", "message": {"content":
+                [{"type": "tool_result", "tool_use_id": id, "content": "ok"}]}}),
+        )
+    }
+    fn asked(t: i64) -> Event {
+        row(t, json!({"type": "user", "message": {"content": "go"}}))
+    }
+    fn took(t: i64, ms: Value) -> Event {
+        row(
+            t,
+            json!({"type": "system", "subtype": "turn_duration", "durationMs": ms}),
+        )
+    }
+    fn run_of(events: &[Event]) -> (u64, &'static str) {
+        let runs = build_runs(events, 900, &[]);
+        assert_eq!(runs.len(), 1);
+        (runs[0].run.dur_sec, runs[0].run.dur_source)
+    }
+
+    #[test]
+    fn a_recorded_turn_counts_its_silent_stretches() {
+        // 30 silent minutes: the gap method would drop them
+        let events = [
+            asked(0),
+            says(300),
+            says(2100),
+            says(2400),
+            took(2400, json!(2_400_000)),
+        ];
+        assert_eq!(run_of(&events), (2400, "recorded"));
+    }
+
+    #[test]
+    fn idle_time_between_two_turns_is_not_counted() {
+        let events = [
+            asked(0),
+            says(60),
+            took(60, json!(60_000)),
+            says(3700),
+            says(3760),
+            took(3760, json!(60_000)),
+        ];
+        assert_eq!(run_of(&events), (120, "recorded"));
+    }
+
+    #[test]
+    fn a_recorded_turn_cannot_start_before_its_prompt() {
+        let events = [asked(0), says(60), took(60, json!(600_000))];
+        assert_eq!(run_of(&events), (60, "recorded"));
+    }
+
+    #[test]
+    fn an_unusable_record_falls_back_to_gaps() {
+        for bad in [
+            json!(-5),
+            json!(90_000_000_000_i64),
+            json!(null),
+            json!("9"),
+        ] {
+            let events = [asked(0), says(100), says(200), took(200, bad.clone())];
+            assert_eq!(run_of(&events), (200, "gaps"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn time_spent_waiting_for_the_user_is_taken_out_of_a_recorded_turn() {
+        let events = [
+            asked(0),
+            asks(100, "AskUserQuestion", "q"),
+            answered(700, "q"),
+            says(800),
+            took(800, json!(800_000)),
+        ];
+        assert_eq!(run_of(&events), (200, "recorded"));
+    }
+
+    #[test]
+    fn turns_with_and_without_a_record_are_added_up() {
+        let events = [
+            asked(0),
+            says(50),
+            took(50, json!(50_000)),
+            says(2000),
+            says(2030),
+        ];
+        assert_eq!(run_of(&events), (80, "mixed"));
+    }
+
+    #[test]
+    fn an_unrecorded_turn_before_a_recorded_one_is_still_counted() {
+        let woken = row(
+            1800,
+            json!({"type": "user", "message": {"content": "<task-notification>done</task-notification>"}}),
+        );
+        let mut events = vec![asked(0)];
+        events.extend((1..=10).map(|m| says(m * 60)));
+        events.extend([woken, says(1810), took(1810, json!(10_000))]);
+        assert_eq!(run_of(&events), (610, "mixed"));
+    }
+
+    #[test]
+    fn overlapping_records_are_not_counted_twice() {
+        let events = [
+            asked(0),
+            says(100),
+            took(100, json!(100_000)),
+            says(150),
+            took(150, json!(120_000)),
+        ];
+        assert_eq!(run_of(&events), (150, "recorded"));
+    }
+
     fn ev(role: Role, t: i64) -> Event {
         Event {
             billing_key: None,
@@ -3020,7 +3655,13 @@ mod run_tests {
             interrupted: false,
             tool_result: false,
             sidechain: false,
+            wake: false,
             uuid: None,
+            copied: false,
+            reply: false,
+            turn: None,
+            calls: vec![],
+            results: vec![],
         }
     }
     fn prompt(t: i64, uuid: &str) -> Event {
@@ -3247,7 +3888,7 @@ mod run_tests {
     fn a_main_agent_waiting_on_one_subagent_counts_once_not_twice() {
         let base = t0();
         let t = totals(
-            &[main_run("s1", base, base + 600)],
+            &[waiting(main_run("s1", base, base + 600), base, base + 600)],
             &[sub("s1", base, base + 600)],
             &utc(),
         );
@@ -3266,12 +3907,65 @@ mod run_tests {
         assert!((t[0].subagent_hours * 3600.0 - 600.0).abs() < 1e-6);
     }
 
+    fn waiting(mut b: RunBuild, a: i64, z: i64) -> RunBuild {
+        b.child_waits = vec![(a, z)];
+        b
+    }
+
+    #[test]
+    fn a_background_subagent_and_the_main_agent_both_count() {
+        let base = t0();
+        // launched in the background: the call returns after a second, the main agent keeps working
+        let main = waiting(main_run("s1", base, base + 600), base + 60, base + 61);
+        let t = totals(&[main], &[sub("s1", base + 60, base + 540)], &utc());
+        assert!((t[0].hours_all * 3600.0 - (599.0 + 480.0)).abs() < 1e-6);
+        assert_eq!(t[0].peak_parallel_all, 2);
+    }
+
+    #[test]
+    fn waiting_without_any_recorded_subagent_work_is_kept() {
+        let base = t0();
+        // the subagent's file is silent for part of the wait: only the covered part is dropped
+        let main = waiting(main_run("s1", base, base + 600), base + 60, base + 540);
+        let t = totals(&[main], &[sub("s1", base + 100, base + 200)], &utc());
+        assert!((t[0].hours_all * 3600.0 - 600.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_wait_that_never_ends_stops_at_the_end_of_the_run() {
+        let base = t0();
+        let main = waiting(main_run("s1", base, base + 600), base + 300, i64::MAX);
+        let t = totals(&[main], &[sub("s1", base, base + 900)], &utc());
+        assert!((t[0].hours_all * 3600.0 - (300.0 + 900.0)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_run_knows_when_it_was_waiting_for_a_child() {
+        let events = [
+            asked(0),
+            asks(10, "Agent", "a"),
+            answered(100, "a"),
+            asks(120, "Workflow", "w"),
+            says(200),
+        ];
+        let runs = build_runs(&events, 900, &[]);
+        let at = 1_800_000_000;
+        assert_eq!(
+            runs[0].child_waits,
+            vec![(at + 10, at + 100), (at + 120, i64::MAX)]
+        );
+    }
+
     #[test]
     fn parallel_subagents_show_up_and_the_main_agents_waiting_time_is_dropped() {
         let base = t0();
-        // main works 0..600; subagent A 60..540 and B 120..480 overlap each other
+        // main works 0..600, waiting 60..540 on subagent A (60..540) and B (120..480), which overlap
         let t = totals(
-            &[main_run("s1", base, base + 600)],
+            &[waiting(
+                main_run("s1", base, base + 600),
+                base + 60,
+                base + 540,
+            )],
             &[
                 sub("s1", base + 60, base + 540),
                 sub("s1", base + 120, base + 480),
@@ -3376,6 +4070,7 @@ mod run_tests {
             t,
             bash,
             tool_result,
+            wake: false,
         }
     }
 
@@ -3497,21 +4192,6 @@ mod run_tests {
         assert!((total - (30.0 + 45.0 + 10.0) / 60.0).abs() < 1e-9);
     }
 
-    #[test]
-    fn json_embedded_in_a_script_element_cannot_end_it() {
-        let v = json!({"name": "</script><!--&\u{2028}\u{2029}>", "n": 1});
-        let out = json_for_script(&v).unwrap();
-        assert!(
-            !out.contains(['<', '>', '&', '\u{2028}', '\u{2029}']),
-            "{out}"
-        );
-        assert_eq!(
-            serde_json::from_str::<Value>(&out).unwrap(),
-            v,
-            "escapes are plain JSON, nothing is lost"
-        );
-    }
-
     fn proj_run(session: &str, project: &str, a: i64, b: i64) -> RunBuild {
         let mut r = main_run(session, a, b);
         r.run.project = project.into();
@@ -3568,7 +4248,11 @@ mod run_tests {
         let mut s = sub("s1", base + 60, base + 540);
         s.project = "git-p".into();
         let t = weekly_totals(
-            &[proj_run("s1", "git-p", base, base + 600)],
+            &[waiting(
+                proj_run("s1", "git-p", base, base + 600),
+                base + 60,
+                base + 540,
+            )],
             &[s],
             &utc(),
             &outcomes("2026-11-09", 0, 1, 0),
@@ -3679,6 +4363,7 @@ mod run_tests {
             date: date.into(),
             start: 0,
             dur_sec: dur,
+            dur_source: "gaps",
             trigger: trigger.into(),
             skills: vec![],
             interrupts: 1,

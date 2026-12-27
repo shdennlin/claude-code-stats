@@ -54,6 +54,8 @@ jobs:
           mkdir "$NAME"
           cp "target/${TARGET}/release/cc-stats" "$NAME/"
           cp README.md LICENSE "$NAME/" 2>/dev/null || true
+          cp THIRD_PARTY_NOTICES.md "$NAME/"
+          mkdir -p "$NAME/licenses" && cp ui/vendor/LICENSE-* ui/vendor/NOTICE-* "$NAME/licenses/"
           tar -czf "${NAME}.tar.gz" "$NAME"
           shasum -a 256 "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256"
 

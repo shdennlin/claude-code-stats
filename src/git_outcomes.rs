@@ -4,13 +4,15 @@
 //! was accepted. Everything comes from local git history, with no network, so it only sees repos
 //! whose working directory (the transcript's `cwd`) still exists on this machine.
 
-use chrono::{DateTime, FixedOffset, NaiveDate};
+use super::zone::Offsets;
+use chrono::{DateTime, NaiveDate};
 use serde::Serialize;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// Landings and commits counted in one week.
+/// Landings and commits counted in one day or one week.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct WeekOutcome {
     pub commits: u64,
@@ -25,11 +27,82 @@ pub struct GitSummary {
     pub repos: usize,
     pub projects_total: usize,
     pub projects_tracked: usize,
+    /// PRs recognised only by a `(#123)` subject on a one-parent commit (squash merges look so).
+    pub prs_by_subject_only: u64,
+}
+
+/// For every merge on an integration branch: the authors of the commits it brought in.
+pub type Brought = HashMap<String, Vec<String>>;
+
+/// Walk a branch's full log (`sha US parents US email US committer-date US subject` per line, tip
+/// first, `--topo-order`) along its first parents, oldest first, and collect for each merge the
+/// authors of the non-merge commits that were not on the branch before it: `p1..p2`.
+/// Also returns the first-parent lines, which are what landed on the branch.
+pub fn walk_branch(log: &str) -> (String, Brought) {
+    struct Commit<'a> {
+        parents: Vec<&'a str>,
+        email: &'a str,
+        line: &'a str,
+    }
+    let mut commits: HashMap<&str, Commit> = HashMap::new();
+    let mut tip = None;
+    for line in log.lines() {
+        let mut f = line.split('\u{1f}');
+        let (Some(sha), Some(parents), Some(email)) = (f.next(), f.next(), f.next()) else {
+            continue;
+        };
+        tip.get_or_insert(sha);
+        let parents = parents.split_whitespace().collect();
+        commits.insert(
+            sha,
+            Commit {
+                parents,
+                email,
+                line,
+            },
+        );
+    }
+    let mut chain = Vec::new();
+    let mut next = tip;
+    while let Some((sha, commit)) = next.and_then(|sha| Some((sha, commits.get(sha)?))) {
+        chain.push(sha);
+        next = commit.parents.first().copied();
+    }
+    let (mut on_branch, mut brought) = (HashSet::new(), Brought::new());
+    for &sha in chain.iter().rev() {
+        on_branch.insert(sha);
+        let commit = &commits[sha];
+        if commit.parents.len() < 2 {
+            continue;
+        }
+        let mut authors = BTreeSet::new();
+        let mut todo = commit.parents[1..].to_vec();
+        while let Some(at) = todo.pop() {
+            let Some(c) = commits.get(at) else { continue };
+            if !on_branch.insert(at) {
+                continue;
+            }
+            if c.parents.len() < 2 {
+                authors.insert(c.email.to_lowercase());
+            }
+            todo.extend(c.parents.iter().copied());
+        }
+        brought.insert(sha.to_string(), authors.into_iter().collect());
+    }
+    let landed = chain
+        .iter()
+        .map(|sha| commits[sha].line)
+        .collect::<Vec<_>>()
+        .join("\n");
+    (landed, brought)
 }
 
 #[derive(Default)]
 pub struct Outcomes {
     pub weekly: BTreeMap<String, WeekOutcome>,
+    /// (date, project) -> what landed that day. A repo behind several projects is credited to the one
+    /// with the shortest working directory, so nothing is counted twice.
+    pub daily: BTreeMap<(String, String), WeekOutcome>,
     /// Projects whose working directory is inside a git repo: the agent hours that can be compared
     /// with the counts above.
     pub tracked: BTreeSet<String>,
@@ -88,21 +161,18 @@ pub fn landing(subject: &str, parents: usize) -> Option<Landing> {
     (parents >= 2 && !is_sync_merge(subject)).then_some(Landing::Merge)
 }
 
-/// Week (Monday, in `tz`) of an RFC 3339 timestamp, or None if it is unreadable or outside the window.
-fn week_of(
+/// Day (in `tz`) of an RFC 3339 timestamp, or None if it is unreadable or outside the window.
+fn day_of(
     ts: &str,
-    tz: &FixedOffset,
+    tz: &impl Offsets,
     from: Option<NaiveDate>,
     to: Option<NaiveDate>,
 ) -> Option<String> {
-    let day = DateTime::parse_from_rfc3339(ts)
-        .ok()?
-        .with_timezone(tz)
-        .date_naive();
+    let day = tz.date_at(DateTime::parse_from_rfc3339(ts).ok()?.timestamp())?;
     if from.is_some_and(|f| day < f) || to.is_some_and(|t| day > t) {
         return None;
     }
-    Some(super::week_start(&day.format("%Y-%m-%d").to_string()))
+    Some(day.format("%Y-%m-%d").to_string())
 }
 
 /// Add the non-merge commits in `log` (`sha US email US author-date` per line) written by `authors`.
@@ -112,8 +182,8 @@ pub fn tally_commits(
     authors: &BTreeSet<String>,
     seen: &mut HashSet<String>,
     window: (Option<NaiveDate>, Option<NaiveDate>),
-    tz: &FixedOffset,
-    weekly: &mut BTreeMap<String, WeekOutcome>,
+    tz: &impl Offsets,
+    days: &mut BTreeMap<String, WeekOutcome>,
 ) {
     for line in log.lines() {
         let mut f = line.split('\u{1f}');
@@ -123,24 +193,28 @@ pub fn tally_commits(
         if !authors.contains(&email.to_lowercase()) || !seen.insert(sha.to_string()) {
             continue;
         }
-        if let Some(w) = week_of(date, tz, window.0, window.1) {
-            weekly.entry(w).or_default().commits += 1;
+        if let Some(d) = day_of(date, tz, window.0, window.1) {
+            days.entry(d).or_default().commits += 1;
         }
     }
 }
 
 /// Add the landings in `log` (`sha US parents US email US committer-date US subject` per line, first
 /// parent of the default branch). `repo_key` identifies the repo across clones, so one PR seen from two
-/// clones counts once.
+/// clones counts once. A merge is mine when `brought` shows a commit of mine came in with it, whoever
+/// pressed merge; a one-parent landing (a squash) when I authored it. Returns how many of the PRs
+/// counted here were known only from their subject.
 pub fn tally_landings(
     log: &str,
     repo_key: &str,
     authors: &BTreeSet<String>,
     seen: &mut HashSet<String>,
     window: (Option<NaiveDate>, Option<NaiveDate>),
-    tz: &FixedOffset,
-    weekly: &mut BTreeMap<String, WeekOutcome>,
-) {
+    tz: &impl Offsets,
+    days: &mut BTreeMap<String, WeekOutcome>,
+    brought: &Brought,
+) -> u64 {
+    let mut subject_only = 0;
     for line in log.lines() {
         let mut f = line.split('\u{1f}');
         let (Some(sha), Some(parents), Some(email), Some(date), Some(subject)) =
@@ -148,10 +222,15 @@ pub fn tally_landings(
         else {
             continue;
         };
-        if !authors.contains(&email.to_lowercase()) {
+        let mine = match brought.get(sha) {
+            Some(written_by) => written_by.iter().any(|a| authors.contains(a)),
+            None => authors.contains(&email.to_lowercase()),
+        };
+        if !mine {
             continue;
         }
-        let Some(kind) = landing(subject, parents.split_whitespace().count()) else {
+        let parents = parents.split_whitespace().count();
+        let Some(kind) = landing(subject, parents) else {
             continue;
         };
         // the same commit seen again (another clone, or reachable from two integration branches) counts
@@ -166,14 +245,18 @@ pub fn tally_landings(
             }
         }
         seen.insert(sha_key);
-        if let Some(w) = week_of(date, tz, window.0, window.1) {
-            let e = weekly.entry(w).or_default();
+        if let Some(d) = day_of(date, tz, window.0, window.1) {
+            let e = days.entry(d).or_default();
             match kind {
-                Landing::Pr(_) => e.merged_prs += 1,
+                Landing::Pr(_) => {
+                    e.merged_prs += 1;
+                    subject_only += u64::from(parents < 2);
+                }
                 Landing::Merge => e.other_merges += 1,
             }
         }
     }
+    subject_only
 }
 
 /// Run git in `dir`. Paths come from transcripts, so keep git from doing anything but reading history:
@@ -210,6 +293,8 @@ fn git(dir: &Path, args: &[&str]) -> Option<String> {
 }
 
 struct Repo {
+    /// The project its landings are credited to.
+    project: String,
     /// Shared by every worktree of the repo.
     key: String,
     /// A clone of the same remote is the same repo for counting PRs.
@@ -231,6 +316,7 @@ fn repo_of(cwd: &Path) -> Option<Repo> {
         .filter(|u| !u.is_empty())
         .unwrap_or_else(|| key.clone());
     Some(Repo {
+        project: String::new(),
         key,
         identity,
         dir: cwd.to_path_buf(),
@@ -270,66 +356,74 @@ fn integration_refs(dir: &Path) -> Vec<String> {
     refs
 }
 
+fn add(into: &mut WeekOutcome, more: WeekOutcome) {
+    into.commits += more.commits;
+    into.merged_prs += more.merged_prs;
+    into.other_merges += more.other_merges;
+}
+
 /// Read git for the repos behind `projects` (project name, working directory).
 /// `authors` limits whose work counts; empty means the git `user.email` of each repo.
 pub fn collect(
     projects: &[(String, PathBuf)],
     authors: &[String],
     window: (Option<NaiveDate>, Option<NaiveDate>),
-    tz: &FixedOffset,
+    tz: &impl Offsets,
 ) -> Outcomes {
     let mut out = Outcomes::default();
     let mut repos: BTreeMap<String, Repo> = BTreeMap::new();
     let mut who: BTreeSet<String> = authors.iter().map(|a| a.to_lowercase()).collect();
-    for (name, cwd) in projects {
-        let Some(repo) = repo_of(cwd) else { continue };
-        out.tracked.insert(name.clone());
-        if authors.is_empty() {
-            if let Some(e) = git(cwd, &["config", "user.email"]) {
-                who.insert(e.trim().to_lowercase());
-            }
+    let mut shortest_first: Vec<&(String, PathBuf)> = projects.iter().collect();
+    shortest_first.sort_by_key(|(name, cwd)| (cwd.as_os_str().len(), name.clone()));
+    let found = in_parallel(&shortest_first, |(name, cwd)| {
+        let mut repo = repo_of(cwd)?;
+        repo.project = name.clone();
+        let email = authors
+            .is_empty()
+            .then(|| git(cwd, &["config", "user.email"]))
+            .flatten();
+        Some((repo, email))
+    });
+    for (repo, email) in found.into_iter().flatten() {
+        out.tracked.insert(repo.project.clone());
+        if let Some(e) = email {
+            who.insert(e.trim().to_lowercase());
         }
         repos.entry(repo.key.clone()).or_insert(repo);
     }
     who.retain(|e| !e.is_empty());
-    let (mut seen_commits, mut seen_landings) = (HashSet::new(), HashSet::new());
     let mut identities = HashSet::new();
-    for repo in repos.values() {
-        if !identities.insert(repo.identity.clone()) {
-            continue; // another clone of a repo already read
+    let unique: Vec<&Repo> = repos
+        .values()
+        .filter(|r| identities.insert(r.identity.clone())) // another clone is the same repo
+        .collect();
+    let logs = in_parallel(&unique, |repo| read_logs(&repo.dir));
+    let (mut seen_commits, mut seen_landings) = (HashSet::new(), HashSet::new());
+    let mut subject_only = 0;
+    for (repo, (commits, branches)) in unique.iter().zip(logs) {
+        let mut days = BTreeMap::new();
+        tally_commits(&commits, &who, &mut seen_commits, window, tz, &mut days);
+        for (landed, brought) in branches {
+            subject_only += tally_landings(
+                &landed,
+                &repo.identity,
+                &who,
+                &mut seen_landings,
+                window,
+                tz,
+                &mut days,
+                &brought,
+            );
         }
-        if let Some(log) = git(
-            &repo.dir,
-            &[
-                "log",
-                "--branches",
-                "--remotes",
-                "--no-merges",
-                "--format=%H%x1f%ae%x1f%aI",
-            ],
-        ) {
-            tally_commits(&log, &who, &mut seen_commits, window, tz, &mut out.weekly);
-        }
-        for branch in integration_refs(&repo.dir) {
-            if let Some(log) = git(
-                &repo.dir,
-                &[
-                    "log",
-                    "--first-parent",
-                    "--format=%H%x1f%P%x1f%ae%x1f%cI%x1f%s",
-                    &branch,
-                ],
-            ) {
-                tally_landings(
-                    &log,
-                    &repo.identity,
-                    &who,
-                    &mut seen_landings,
-                    window,
-                    tz,
-                    &mut out.weekly,
-                );
-            }
+        for (date, outcome) in days {
+            add(
+                out.weekly.entry(super::week_start(&date)).or_default(),
+                outcome,
+            );
+            add(
+                out.daily.entry((date, repo.project.clone())).or_default(),
+                outcome,
+            );
         }
     }
     out.summary = GitSummary {
@@ -338,19 +432,85 @@ pub fn collect(
         repos: identities.len(),
         projects_total: projects.len(),
         projects_tracked: out.tracked.len(),
+        prs_by_subject_only: subject_only,
     };
     out
+}
+
+/// The repo's non-merge commits, and what landed on each integration branch.
+fn read_logs(dir: &Path) -> (String, Vec<(String, Brought)>) {
+    let commits = git(
+        dir,
+        &[
+            "log",
+            "--branches",
+            "--remotes",
+            "--no-merges",
+            "--format=%H%x1f%ae%x1f%aI",
+        ],
+    )
+    .unwrap_or_default();
+    let branches = integration_refs(dir)
+        .iter()
+        .filter_map(|branch| {
+            git(
+                dir,
+                &[
+                    "log",
+                    "--topo-order",
+                    "--format=%H%x1f%P%x1f%ae%x1f%cI%x1f%s",
+                    branch,
+                ],
+            )
+        })
+        .map(|log| walk_branch(&log))
+        .collect();
+    (commits, branches)
+}
+
+/// `f` over `items` on every core, results in the order of `items`.
+fn in_parallel<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let next = AtomicUsize::new(0);
+    let worker = || {
+        let mut done = Vec::new();
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            let Some(item) = items.get(i) else {
+                return done;
+            };
+            done.push((i, f(item)));
+        }
+    };
+    let mut done: Vec<(usize, R)> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..super::scan::thread_count())
+            .map(|_| s.spawn(worker))
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().expect("git reader thread"))
+            .collect()
+    });
+    done.sort_by_key(|(i, _)| *i);
+    done.into_iter().map(|(_, r)| r).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::FixedOffset;
 
     fn utc() -> FixedOffset {
         FixedOffset::east_opt(0).unwrap()
     }
     fn me() -> BTreeSet<String> {
         ["me@x.io".to_string()].into()
+    }
+    fn by_week(days: &BTreeMap<String, WeekOutcome>) -> BTreeMap<String, WeekOutcome> {
+        let mut weeks = BTreeMap::new();
+        for (date, outcome) in days {
+            add(weeks.entry(crate::week_start(date)).or_default(), *outcome);
+        }
+        weeks
     }
     fn line(f: &[&str]) -> String {
         f.join("\u{1f}")
@@ -421,6 +581,7 @@ mod tests {
         let (mut seen, mut w) = (HashSet::new(), BTreeMap::new());
         tally_commits(&log, &me(), &mut seen, (None, None), &utc(), &mut w);
         tally_commits(&log, &me(), &mut seen, (None, None), &utc(), &mut w); // the same history from a worktree
+        let w = by_week(&w);
         assert_eq!(
             w["2026-11-02"].commits, 2,
             "email is case-insensitive, others' commits are not mine"
@@ -484,6 +645,7 @@ mod tests {
             (None, None),
             &utc(),
             &mut w,
+            &Brought::new(),
         );
         tally_landings(
             &log,
@@ -493,7 +655,9 @@ mod tests {
             (None, None),
             &utc(),
             &mut w,
+            &Brought::new(),
         ); // a second clone
+        let w = by_week(&w);
         assert_eq!(
             w["2026-11-02"],
             WeekOutcome {
@@ -532,6 +696,7 @@ mod tests {
             (None, None),
             &utc(),
             &mut w,
+            &Brought::new(),
         );
         tally_landings(
             &l("m2"),
@@ -541,7 +706,9 @@ mod tests {
             (None, None),
             &utc(),
             &mut w,
+            &Brought::new(),
         );
+        let w = by_week(&w);
         assert_eq!(w["2026-11-02"].merged_prs, 2);
     }
 
@@ -573,6 +740,7 @@ mod tests {
             (None, None),
             &utc(),
             &mut w,
+            &Brought::new(),
         );
         tally_landings(
             &l("m1"),
@@ -582,6 +750,7 @@ mod tests {
             (None, None),
             &utc(),
             &mut w,
+            &Brought::new(),
         );
         // a cherry-pick of PR 1 into a release branch: another commit, the same PR number
         tally_landings(
@@ -592,6 +761,7 @@ mod tests {
             (None, None),
             &utc(),
             &mut w,
+            &Brought::new(),
         );
         tally_landings(
             &merge,
@@ -601,6 +771,7 @@ mod tests {
             (None, None),
             &utc(),
             &mut w,
+            &Brought::new(),
         );
         tally_landings(
             &merge,
@@ -610,7 +781,9 @@ mod tests {
             (None, None),
             &utc(),
             &mut w,
+            &Brought::new(),
         );
+        let w = by_week(&w);
         assert_eq!(
             (w["2026-11-02"].merged_prs, w["2026-11-02"].other_merges),
             (1, 1)
@@ -622,6 +795,7 @@ mod tests {
         let l = line(&["a1", "me@x.io", "2026-11-15T23:30:00+00:00"]); // Sunday night in UTC
         let (mut seen, mut w) = (HashSet::new(), BTreeMap::new());
         tally_commits(&l, &me(), &mut seen, (None, None), &utc(), &mut w);
+        let w = by_week(&w);
         assert_eq!(w["2026-11-09"].commits, 1);
         let (mut seen, mut w8) = (HashSet::new(), BTreeMap::new());
         tally_commits(
@@ -632,10 +806,36 @@ mod tests {
             &FixedOffset::east_opt(8 * 3600).unwrap(),
             &mut w8,
         );
+        let w8 = by_week(&w8);
         assert_eq!(w8["2026-11-16"].commits, 1, "already Monday in +08:00");
         let (mut seen, mut w2) = (HashSet::new(), BTreeMap::new());
         let from = NaiveDate::from_ymd_opt(2026, 11, 16);
         tally_commits(&l, &me(), &mut seen, (from, None), &utc(), &mut w2);
         assert!(w2.is_empty(), "outside the window");
+    }
+
+    #[test]
+    fn a_merge_brings_in_exactly_what_the_branch_did_not_have() {
+        let c = |sha: &str, parents: &str, who: &str| {
+            line(&[sha, parents, who, "2026-11-03T10:00:00+00:00", "s"])
+        };
+        // tip first: m2 merges f2 (which had merged main back in), m1 merges f1, on top of root
+        let log = [
+            c("m2", "m1 s", "me@x.io"),
+            c("s", "f2 m1", "other@x.io"),
+            c("f2", "root", "Other@X.io"),
+            c("m1", "root f1", "other@x.io"),
+            c("f1", "root", "me@x.io"),
+            c("root", "", "me@x.io"),
+        ]
+        .join("\n");
+        let (landed, brought) = walk_branch(&log);
+        assert_eq!(landed.lines().count(), 3, "m2, m1, root");
+        assert_eq!(brought["m1"], vec!["me@x.io".to_string()]);
+        assert_eq!(
+            brought["m2"],
+            vec!["other@x.io".to_string()],
+            "what f2 merged back from main was already there"
+        );
     }
 }

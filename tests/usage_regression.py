@@ -189,7 +189,7 @@ class UsageRegression(unittest.TestCase):
         by_model = {m['name']: m for m in r['by_model']}
         self.assertEqual(by_model['claude-fable-5-2']['tokens']['input'], 200_000)
         self.assertAlmostEqual(by_model['claude-fable-5-2']['cost_usd'], (200_000 * 8 + 9_000 * 40) / 1e6)
-        self.assertEqual(r['summary']['messages'], 6)   # raw event count is unchanged
+        self.assertEqual(r['summary']['messages'], 3)   # the fork's copies are not events of their own
 
     def test_advisor_cost_reconciles_across_session_day_and_hour_views(self):
         row = with_advisor(assistant('adv', '2026-10-02T01:00:00Z'))
@@ -210,6 +210,82 @@ class UsageRegression(unittest.TestCase):
         r = self.run_report({'p/a.jsonl': [row]})
         self.assertAlmostEqual(r['summary']['cost_usd'], (100 * 5 + 10 * 25 + 1000 * .5) / 1e6)
         self.assertEqual([m['name'] for m in r['by_model']], ['claude-opus-5'])
+
+
+def history(*rows):
+    """Transcript rows as Claude Code writes them: `(minute, id)` replies on 2026-10-02."""
+    return [assistant(mid, f'2026-10-02T01:{minute:02}:00Z') for minute, mid in rows]
+
+
+class CopiedHistory(unittest.TestCase):
+    """Resuming or forking copies earlier events, with identical uuids and timestamps, to a new file."""
+
+    run_report = UsageRegression.run_report
+
+    def test_a_resumed_copy_sorting_first_gets_only_its_new_events(self):
+        old = history((0, 'a'), (5, 'b'))
+        r = self.run_report({'p/zz-original.jsonl': old,
+                             'p/aa-resumed.jsonl': old + history((10, 'c'))})
+        by_id = {s['session_id']: s for s in r['sessions']}
+        self.assertEqual((by_id['zz-original']['messages'], by_id['aa-resumed']['messages']), (2, 1))
+        self.assertEqual(r['summary']['messages'], 3)
+        self.assertEqual(r['summary']['tokens']['output'], 30)
+        # the gap from the last copied event to the first new one is the copy's own work
+        self.assertEqual((by_id['zz-original']['active_sec'], by_id['aa-resumed']['active_sec']), (300, 300))
+        self.assertEqual(r['summary']['active_sec'], 600)
+
+    def test_a_complete_copy_is_not_a_session(self):
+        old = history((0, 'a'), (5, 'b'))
+        r = self.run_report({'p/a.jsonl': old, 'p/b.jsonl': old})
+        self.assertEqual(r['summary']['sessions'], 1)
+        self.assertEqual((r['summary']['messages'], r['summary']['active_sec']), (2, 300))
+        self.assertAlmostEqual(r['summary']['cost_usd'], 2 * .00125)
+
+    def test_a_forked_original_that_went_on_keeps_the_shared_history(self):
+        old = history((0, 'a'), (5, 'b'))
+        r = self.run_report({'p/zz-original.jsonl': old + history((8, 'x')),
+                             'p/aa-fork.jsonl': old + history((20, 'y'))})
+        by_id = {s['session_id']: s for s in r['sessions']}
+        self.assertEqual((by_id['zz-original']['messages'], by_id['aa-fork']['messages']), (3, 1))
+
+    def test_a_copied_subagent_file_adds_no_time_and_no_parallelism(self):
+        main = history((0, 'a'), (30, 'b'))
+        sub = [dict(r, sessionId='s1', isSidechain=True, uuid='sub-' + r['uuid'])
+               for r in history((5, 'c'), (15, 'd'))]
+        one = {'p/s1.jsonl': main, 'p/s1/subagents/agent-a.jsonl': sub}
+        before = self.run_report(one)
+        after = self.run_report({**one, 'p/s0.jsonl': main, 'p/s0/subagents/agent-a.jsonl': sub})
+        for key in ('messages', 'active_sec', 'sessions', 'cost_usd'):
+            self.assertEqual(after['summary'][key], before['summary'][key], key)
+        for key in ('hours_all', 'peak_parallel_all'):
+            self.assertEqual([w[key] for w in after['runs_weekly_total']],
+                             [w[key] for w in before['runs_weekly_total']], key)
+
+
+class Replies(unittest.TestCase):
+    """`messages` counts transcript lines; `replies` counts model responses."""
+
+    run_report = UsageRegression.run_report
+
+    def test_a_streamed_reply_is_one_reply_however_many_lines_or_copies(self):
+        rows = [assistant('r1', '2026-10-02T01:00:00Z'), assistant('r1', '2026-10-02T01:00:01Z')]
+        other = [assistant('r2', '2026-10-03T01:00:00Z', request='req2')]
+        r = self.run_report({'p/a.jsonl': rows, 'p/b.jsonl': rows + other})
+        self.assertEqual((r['summary']['messages'], r['summary']['replies']), (3, 2))
+        for key in ('daily', 'sessions', 'session_days', 'projects'):
+            self.assertEqual(sum(x['replies'] for x in r[key]), 2, key)
+
+
+class Unpriced(unittest.TestCase):
+    run_report = UsageRegression.run_report
+
+    def test_models_without_a_price_are_listed_with_their_tokens(self):
+        unknown = assistant('u', '2026-10-02T01:00:00Z', request='ru')
+        unknown['message']['model'] = 'claude-next-9'
+        silent = assistant('s', '2026-10-02T01:00:01Z', request='rs')
+        silent['message'].update(model='<synthetic>', usage={'input_tokens': 0, 'output_tokens': 0})
+        r = self.run_report({'p/a.jsonl': [unknown, silent, assistant('k', '2026-10-02T01:00:02Z')]})
+        self.assertEqual(r['summary']['unpriced'], [{'model': 'claude-next-9', 'tokens': 1110}])
 
 
 if __name__ == '__main__':
