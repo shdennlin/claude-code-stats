@@ -42,26 +42,29 @@ Two kinds of time are kept apart. **Active (attention) time** counts gaps up to 
 
 ## 🌐 Live demo (preview without installing)
 
-If you want to peek before installing: **[shdennlin.github.io/claude-code-stats](https://shdennlin.github.io/claude-code-stats/)** — anonymized dataset from my own usage. Just not your data. The demo and the screenshots below show the previous layout.
+If you want to peek before installing: **[shdennlin.github.io/claude-code-stats](https://shdennlin.github.io/claude-code-stats/)** — anonymized dataset from my own usage. Just not your data. Quota figures are left out of anonymised reports, so the demo shows dollars only.
 
 ![Overview](docs/screenshots/01-overview.png)
 
 <details>
-<summary><b>More static views</b> — charts, projects detail, tools breakdown, session log (click to expand)</summary>
+<summary><b>More static views</b> — timeline, rhythm, breakdown, runs, sessions (click to expand)</summary>
 
-> Reminder: these are just snapshots. The **[live demo](https://shdennlin.github.io/claude-code-stats/)** is interactive (sorting / filtering / drilldown / TZ toggle / merge rules) and shows everything below in one place.
+> Reminder: these are just snapshots. The **[live demo](https://shdennlin.github.io/claude-code-stats/)** is interactive: date range and project filters, six tabs, drill-down, and a ⚙ drawer with display time zone and merge rules.
 
-### Hours-by-day chart (sum vs union) · by hour-of-day · by weekday · top projects bar
-![Charts](docs/screenshots/02-charts.png)
+### Timeline — cost, tokens, active and agent hours, parallelism and merges on one time axis
+![Timeline](docs/screenshots/02-timeline.png)
 
-### Projects detail table (sortable, expandable rows, column toggle, Average basis dropdown)
-![Projects detail](docs/screenshots/03-projects-table.png)
+### Rhythm — weekday × hour heatmap and a calendar of active hours
+![Rhythm](docs/screenshots/03-rhythm.png)
 
-### By model · top skills · top tools · MCP servers · content composition · stop reason
-![Tools breakdown](docs/screenshots/04-tools-tables.png)
+### Breakdown — rank projects, models, skills, tools, branches and more, with a detail panel
+![Breakdown](docs/screenshots/04-breakdown.png)
 
-### Session log (search & explore) — title / project / cost-sortable, full-text filter
-![Session log](docs/screenshots/05-session-log.png)
+### Runs & outcomes — how long you let the agent run, and what landed
+![Runs](docs/screenshots/05-runs.png)
+
+### Sessions — search and sort every session
+![Sessions](docs/screenshots/06-sessions.png)
 
 </details>
 
