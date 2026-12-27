@@ -78,6 +78,14 @@ class Schedule(unittest.TestCase):
         self.assertFalse(self.agents.exists())
         self.assertFalse(self.log.exists())
 
+    def test_cron_lines_for_intervals_of_a_day_or_more(self):
+        for hours, line in (('5', '0 */5 * * *'), ('24', '0 0 * * *'), ('48', '0 0 */2 * *'), ('168', '0 0 * * 0')):
+            out = self.schedule('install', '--every-hours', hours, CC_STATS_PLATFORM='linux')
+            self.assertIn(line + ' ', out, hours)
+        out = self.schedule('install', '--every-hours', '36', ok=False, CC_STATS_PLATFORM='linux')
+        self.assertIn('cron cannot', out)
+        self.assertNotIn('--quota-only', out)
+
     def test_nonsense_is_refused_before_anything_is_written(self):
         for bad in (['--report-daily', '25:00'], ['--every-hours', '0'],
                     ['--', '--no-such-flag'], ['--', '--quota-only']):

@@ -3,13 +3,12 @@
   const CC = globalThis.CC;
   const { html, useMemo, useState } = globalThis.htmPreact || {};
   const ui = CC.ui, fmt = CC.format;
-  const METRIC_LABELS = { cost: 'Cost', time: 'Active time', tokens: 'Tokens', messages: 'Replies / uses' };
   const show = { cost: v => fmt.usd(v), time: v => fmt.hours(v), tokens: v => fmt.tokens(v), messages: v => fmt.int(v) };
   const C = () => CC.charts.COLORS;
 
   const PROJECT_COLUMNS = [
     ['name', 'Project', p => p.name, false, 'Project path (cwd). Merge rules in Settings group several under one label.'],
-    ['active_sec', 'Active', p => fmt.hms(p.active_sec), true, 'Gaps up to the threshold, summed over sessions. Parallel sessions count twice.'],
+    ['active_sec', 'Active (sum)', p => fmt.hms(p.active_sec), true, 'Gaps up to the threshold, summed over sessions. Parallel sessions count twice.'],
     ['union_sec', 'Union', p => fmt.hms(p.union_sec), true, 'Wall-clock union of this project’s activity.'],
     ['parallelism', 'Parallel', p => (p.parallelism ? fmt.num(p.parallelism, 2) + '×' : '—'), true, 'Active ÷ Union.'],
     ['total_sec', 'Total', p => fmt.hms(p.total_sec), true, 'First to last message per session, idle time included.'],
@@ -39,8 +38,8 @@
     const list = CC.select.breakdown.sessions(data, F).filter(s => s.project === p.name).sort((a, b) => b.cost_usd - a.cost_usd).slice(0, 8);
     return html`<div class="drill">
       <div class="grid two">
-        <div><h3>By hour of day</h3><${ui.Chart} option=${bars(p.by_hour.map(v => v / 3600), HOUR_LABELS, C().union, v => fmt.num(v, 1) + 'h')} height=${150} /></div>
-        <div><h3>By weekday</h3><${ui.Chart} option=${bars(p.by_weekday.map(v => v / 3600), DAY_LABELS, C().parallel, v => fmt.num(v, 1) + 'h')} height=${150} /></div>
+        <div><h3>By hour of day (sum)</h3><${ui.Chart} option=${bars(p.by_hour.map(v => v / 3600), HOUR_LABELS, C().union, v => fmt.num(v, 1) + 'h')} height=${150} /></div>
+        <div><h3>By weekday (sum)</h3><${ui.Chart} option=${bars(p.by_weekday.map(v => v / 3600), DAY_LABELS, C().parallel, v => fmt.num(v, 1) + 'h')} height=${150} /></div>
       </div>
       <div class="grid three">
         <div><h3>Top skills</h3>${counts(p.by_skill).map(([k, n]) => html`<div class="row"><span class="name">${k}</span><span>${fmt.int(n)}</span></div>`)}</div>
@@ -58,7 +57,7 @@
     const columns = dim === 'project'
       ? PROJECT_COLUMNS.filter(c => chosen.includes(c[0])).map(([key, label, render, num, hint]) => ({
         key, label, num, hint, render: p => render(p, state.displayTz), sortable: key !== 'models' }))
-      : [{ key: 'key', label: 'Name' }, { key: 'value', label: METRIC_LABELS[metric], num: true, render: r => show[metric](r.value) },
+      : [{ key: 'key', label: 'Name' }, { key: 'value', label: CC.select.breakdown.METRIC_LABELS[metric], num: true, render: r => show[metric](r.value) },
         { key: 'share', label: '% share', num: true, render: r => fmt.num(r.share, 1) + '%' },
         { key: 'prev', label: 'Previous', num: true, render: r => (r.prev === null ? '—' : show[metric](r.prev)) }];
     const toggle = (key, on) => CC.state.set({ projCols: PROJECT_COLUMNS.map(c => c[0]).filter(k => (k === key ? on : chosen.includes(k))) });
@@ -83,6 +82,7 @@
 
   function Breakdown({ data, F, state }) {
     const B = CC.select.breakdown;
+    const METRIC_LABELS = B.METRIC_LABELS;
     const dim = B.DIMENSIONS.some(([k]) => k === state.dim) ? state.dim : 'project';
     const allowed = B.metricsFor(dim);
     const metric = allowed.includes(state.metric) ? state.metric : allowed[0];
@@ -109,6 +109,7 @@
       ${!rows.length ? html`<${ui.Card}><${ui.Empty} /><//>` : html`
       <div class="grid breakdown">
         <${ui.Card} title="Ranking" note=${rows.length + ' total · tick up to 4 to compare'}>
+          ${metric === 'time' && html`<p class="muted small">${B.SUM_NOTE}</p>`}
           ${rows.slice(0, shown).map(r => html`
             <div class=${'rank' + (focus.includes(r.key) ? ' on' : '')}>
               <input type="checkbox" aria-label="compare" checked=${keys.includes(r.key)} onChange=${e => pick(r.key, e.currentTarget.checked)} />
@@ -126,7 +127,7 @@
         <${ui.Card} title=${focus.length > 1 ? 'Compared' : focus[0]}>
           <h3>${METRIC_LABELS[metric]} by day</h3>
           <${ui.Chart} id="breakdown-trend" option=${trend} height=${220} />
-          ${hours && html`<h3>Active time by hour of day</h3><${ui.Chart} option=${hours} height=${170} />`}
+          ${hours && html`<h3>${METRIC_LABELS.time} by hour of day</h3><${ui.Chart} option=${hours} height=${170} />`}
           ${models.length > 0 && html`<h3>Models</h3>${models.slice(0, 6).map(m => html`<div class="row"><span class="name">${m.model}</span><span>${fmt.usd(m.cost)}</span></div>`)}`}
           <h3>Sessions</h3>
           ${detail.sessions.slice(0, 8).map(s => html`<button type="button" class="mover" onClick=${() => CC.state.set({ tab: 'sessions', sesFilter: s.session_id })}>

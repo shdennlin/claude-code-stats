@@ -14,6 +14,9 @@
     mcp: ['messages'], branch: ['cost', 'time', 'tokens', 'messages'], content: ['messages'], stop: ['messages'],
   };
   const metricsFor = dim => METRICS[dim];
+  // Time here adds sessions up, unlike the wall-clock "Active hours" on the overview.
+  const METRIC_LABELS = { cost: 'Cost', time: 'Active time (sum)', tokens: 'Tokens', messages: 'Replies / uses' };
+  const SUM_NOTE = 'Hours are summed over sessions: parallel sessions count twice.';
 
   const counts = map => Object.entries(map || {}).map(([k, n]) => [k, { messages: n }]);
   const usage = map => Object.entries(map || {}).map(([k, u]) => [k, { cost: u.cost_usd, tokens: u.tokens, messages: u.messages }]);
@@ -55,12 +58,13 @@
     return out;
   }
 
-  // [{key, value, share, prev, spark}], largest first. prev is null without a previous period.
+  // [{key, value, share, prev, spark}], largest first. prev is null without a previous period,
+  // or with the comparison switched off.
   function rank(data, F, dim, metric) {
     if (!METRICS[dim].includes(metric)) return [];
     const perDay = new Map();
     const current = sums(T().rows(data, F), dim, metric, perDay);
-    const before = F.previous();
+    const before = F.compare ? F.previous() : null;
     let previous = before ? sums(T().rows(data, before), dim, metric) : null;
     // Only a project's cost, time and tokens can be cut at a time of day. For everything else an
     // unfinished day is left out of both periods, so like is compared with like.
@@ -83,6 +87,13 @@
         prev: previous ? previous.get(key) || 0 : null,
         spark: spark(perDay.get(key), F),
       }))
+      .sort((a, b) => b.value - a.value || a.key.localeCompare(b.key));
+  }
+
+  // Every project with anything inside the dates, idle ones included, for the picker: [{key, value: seconds}].
+  function projectChoices(data, F) {
+    return [...sums(T().rows(data, F), 'project', 'time')]
+      .map(([key, value]) => ({ key, value }))
       .sort((a, b) => b.value - a.value || a.key.localeCompare(b.key));
   }
 
@@ -234,5 +245,5 @@
     });
   }
 
-  CC.select.breakdown = { DIMENSIONS, AVG_BASIS, metricsFor, rank, detail, sessions, projectTable };
+  CC.select.breakdown = { DIMENSIONS, AVG_BASIS, METRIC_LABELS, SUM_NOTE, metricsFor, rank, projectChoices, detail, sessions, projectTable };
 })();

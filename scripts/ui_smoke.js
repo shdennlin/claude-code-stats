@@ -139,6 +139,30 @@
     await frame();
     return n === Math.min(4, boxes.length);
   });
+  await check('compare off hides changes', async () => {
+    // from the second day with data, so the period before holds at least the first
+    const days = [...new Set(DATA.session_days.map(r => r.date))].sort();
+    CC.state.set({ preset: null, from: days[1], to: DATA.summary.latest, compare: true, picks: [] });
+    await frame();
+    const shown = $$('.rank .delta').some(n => n.textContent !== '—');
+    CC.state.set({ compare: false });
+    await frame();
+    const hidden = $$('.rank .delta').every(n => n.textContent === '—');
+    await tab('now');
+    const gone = !text().includes('Biggest changes from the previous period');
+    await tab('breakdown');
+    CC.state.set({ compare: true, preset: 'all' });
+    await frame();
+    return shown && hidden && gone;
+  });
+  await check('summed hours are labelled', async () => {
+    CC.state.set({ dim: 'project', metric: 'time', picks: [] });
+    await frame();
+    const ok = text().includes('Active time (sum)') && text().includes(CC.select.breakdown.SUM_NOTE);
+    CC.state.set({ metric: 'cost' });
+    await frame();
+    return ok;
+  });
   await check('full table', async () => { await click(button('Show', $$('.card').pop())); return !!$('table'); });
   await check('average basis and its explanation', async () => {
     const select = $$('select').find(s => [...s.options].some(o => o.value === 'filter_weekdays'));
@@ -213,6 +237,9 @@
   await check('project picker: search, one, none, all', async () => {
     await click(button('Projects:'));
     const boxes = $$('.picker-list input');
+    const all = CC.filters.make(DATA, { ...state(), projects: null });
+    checks['picker lists every project, idle ones too'] = boxes.length === CC.select.breakdown.projectChoices(DATA, all).length
+      && $('.picker-panel').textContent.includes(CC.select.breakdown.SUM_NOTE);
     await click(boxes[0]);
     const one = Array.isArray(state().projects);
     await click(button('Clear', $('.picker-panel')));

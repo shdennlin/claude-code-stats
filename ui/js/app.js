@@ -14,7 +14,7 @@ const STORAGE_KEY = 'cc-stats-v1';
     const [query, setQuery] = useState('');
     const rows = useMemo(() => {
       const all = CC.filters.make(data, { ...state, projects: null });
-      return CC.select.breakdown.rank(data, all, 'project', 'time');
+      return CC.select.breakdown.projectChoices(data, all);
     }, [data, state]);
     const names = rows.map(r => r.key);
     const on = name => state.projects === null || state.projects.includes(name);
@@ -35,6 +35,7 @@ const STORAGE_KEY = 'cc-stats-v1';
           <input type="search" placeholder="Search projects…" value=${query} onInput=${e => setQuery(e.currentTarget.value)} />
           <div class="controls"><button type="button" onClick=${() => CC.state.set({ projects: null })}>Select all</button>
             <button type="button" onClick=${() => CC.state.set({ projects: [] })}>Clear</button></div>
+          <p class="muted small">${CC.select.breakdown.SUM_NOTE}</p>
           <div class="picker-list">${rows.filter(r => r.key.toLowerCase().includes(query.toLowerCase())).map(r => html`
             <label class="row" key=${r.key}><input type="checkbox" checked=${on(r.key)} onChange=${e => toggle(r.key, e.currentTarget.checked)} />
               <span class="name">${r.key}</span><span class="muted">${fmt.hours(r.value)}</span></label>`)}

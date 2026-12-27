@@ -67,8 +67,10 @@ pub(crate) fn run(cmd: Cmd) -> Result<()> {
             let quota = vec![exe.clone(), "--quota-only".to_string()];
             let report = [vec![exe], absolute_report_args(&report_args, &home)?].concat();
             if !mac {
+                // worked out first, so an impossible interval prints no lines at all
+                let timing = every(every_hours)?;
                 println!("# add these to `crontab -e`");
-                println!("0 {} * * * {}", every(every_hours), shell(&quota));
+                println!("{timing} {}", shell(&quota));
                 if let Some((h, m)) = report_daily {
                     println!("{m} {h} * * * {}", shell(&report));
                 }
@@ -120,11 +122,17 @@ pub(crate) fn run(cmd: Cmd) -> Result<()> {
     Ok(())
 }
 
-fn every(hours: u32) -> String {
-    match hours {
-        1 => "*".into(),
-        n => format!("*/{}", n.min(23)),
-    }
+/// The five cron time fields for "every N hours". Cron steps restart at each day, week and month
+/// boundary, so an interval that does not divide them runs a little more often there.
+fn every(hours: u32) -> Result<String> {
+    Ok(match hours {
+        1 => "0 * * * *".into(),
+        2..=23 => format!("0 */{hours} * * *"),
+        24 => "0 0 * * *".into(),
+        168 => "0 0 * * 0".into(),
+        n if n % 24 == 0 => format!("0 0 */{} * *", n / 24),
+        n => bail!("cron cannot run every {n} hours: use less than 24 or a multiple of 24"),
+    })
 }
 
 /// The report options with `--dir` and `--out` spelled as absolute paths: a timer starts in `/`.
