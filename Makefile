@@ -9,8 +9,11 @@ ARGS ?=
 # Override with `make run SOURCE=/path` or in Makefile.local. Ignored if missing.
 SOURCE ?=
 
+# Report that `make open` shows: where `make run` writes it by default.
+REPORT ?= out/report.html
+
 .DEFAULT_GOAL := help
-.PHONY: help build run test clean
+.PHONY: help build run open test clean
 
 help: ## Show this help
 	@grep -E '^[a-z]+:.*##' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  make %-8s %s\n", $$1, $$2}'
@@ -21,6 +24,11 @@ build: ## Build the release binary
 
 run: build ## Build, run, and open the report
 	./$(TARGET) --open $(if $(and $(SOURCE),$(wildcard $(SOURCE)/.)),--source $(SOURCE),) $(ARGS)
+
+open: ## Open the last report without regenerating it
+	@if [ ! -f "$(REPORT)" ]; then echo "No report at $(REPORT) yet. Run 'make run' first." >&2; exit 1; fi
+	@echo "$(REPORT) was generated $$(date -r "$(REPORT)" '+%Y-%m-%d %H:%M'). Run 'make run' to refresh it."
+	@if command -v open >/dev/null 2>&1; then open "$(REPORT)"; else xdg-open "$(REPORT)"; fi
 
 test: ## Run unit and report regression tests
 	cargo test

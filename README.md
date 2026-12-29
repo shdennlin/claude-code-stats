@@ -23,6 +23,8 @@ cc-stats --open
 
 That generates a single `out/report.html` from `~/.claude/projects/*.jsonl` and opens it. **The HTML is self-contained** (data embedded) — save it, share it, email it, no server needed.
 
+In a clone of this repo, `make run` builds, generates and opens the report. `make open` opens the last one right away, without rescanning, and prints when it was generated.
+
 ## The report
 
 `report.html` is one file that works offline: nothing is loaded from the network. It needs a browser with `DecompressionStream` (Chrome / Edge 80+, Firefox 113+, Safari 16.4+).
