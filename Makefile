@@ -16,7 +16,7 @@ REPORT ?= out/report.html
 .PHONY: help build run open test clean
 
 help: ## Show this help
-	@grep -E '^[a-z]+:.*##' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  make %-8s %s\n", $$1, $$2}'
+	@grep -hE '^[a-z]+:.*##' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  make %-8s %s\n", $$1, $$2}'
 	@echo '  (pass flags with ARGS="...", e.g. make run ARGS="--days 90")'
 
 build: ## Build the release binary
