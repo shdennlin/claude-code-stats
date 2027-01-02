@@ -17,7 +17,7 @@ main { padding: var(--s4) var(--s5) 60px; max-width: 1600px; margin: 0 auto; dis
 .grid.breakdown { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; }
 .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: var(--s3); }
 .with-side { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: var(--s4); }
-.drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(420px, 100vw); overflow-y: auto; z-index: 30; background: var(--panel); border-left: 1px solid var(--line); padding: var(--s4); box-shadow: -12px 0 32px rgba(0, 0, 0, .4); }
+.drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(560px, 100vw); overflow-y: auto; z-index: 30; background: var(--panel); border-left: 1px solid var(--line); padding: var(--s4); box-shadow: -12px 0 32px rgba(0, 0, 0, .4); }
 @media (max-width: 1100px) {
   .grid.two, .grid.three, .grid.now-main, .grid.breakdown, .with-side { grid-template-columns: minmax(0, 1fr); }
   header.top, main { padding-left: var(--s4); padding-right: var(--s4); }

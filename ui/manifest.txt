@@ -14,12 +14,14 @@ js/select/rhythm.js
 js/select/export.js
 js/select/burn.js
 js/select/runs.js
+js/select/move.js
 js/charts/theme.js
 js/charts/timeline.js
 js/charts/heatmap.js
 js/charts/ranked.js
 js/components/chart.js
 js/components/parts.js
+js/components/move.js
 js/views/now.js
 js/views/timeline.js
 js/views/rhythm.js

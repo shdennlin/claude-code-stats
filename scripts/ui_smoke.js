@@ -276,6 +276,28 @@
     await click(button('Remove', $('.drawer')));
     return less && names().length === before;
   });
+  if ($('.move')) { // only when the report knows the real folders
+    await check('move history: Move… on a rename rule fills in the command', async () => {
+      const [from, to] = CC.select.move.folders(DATA).map(f => f.path);
+      const rule = { pattern: from, label: to };
+      CC.state.set({ mergeRules: [{ pattern: '/gone', label: to }, { pattern: from, label: from }, rule] });
+      await frame();
+      const offers = $$('.drawer button').filter(b => b.textContent.trim() === 'Move…');
+      const why = $$('.rule')[0].textContent.includes('No sessions left');
+      await click(offers[0]);
+      const text = $('.move .command').textContent;
+      CC.state.set({ mergeRules: [] });
+      await frame();
+      return offers.length === 1 && why && $('.move').open && text === CC.select.move.command(DATA, { ...CC.select.move.forRule(DATA, rule), apply: false });
+    });
+    await check('move history: choosing by hand, and nothing to copy until complete', async () => {
+      for (const box of $$('.move input:checked')) await click(box);
+      const empty = !$('.move .command');
+      await click($('.move input[type=checkbox]'));
+      await set($('.move input[list]'), '/somewhere/else');
+      return empty && $('.move .command').textContent.endsWith("'/somewhere/else'");
+    });
+  }
   await check('export filtered JSON', async () => {
     let name = null;
     const original = HTMLAnchorElement.prototype.click;

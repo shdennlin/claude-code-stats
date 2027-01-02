@@ -39,6 +39,7 @@ test: ## Run unit and report regression tests
 	python3 tests/quota_regression.py
 	python3 tests/anonymize_regression.py
 	python3 tests/scan_regression.py
+	python3 tests/move_regression.py
 	node tests/payload.cjs
 	node tests/select_time.cjs
 	node tests/select_breakdown.cjs
@@ -46,6 +47,7 @@ test: ## Run unit and report regression tests
 	node tests/select_export.cjs
 	node tests/select_burn.cjs
 	node tests/select_runs.cjs
+	node tests/select_move.cjs
 	node tests/state.cjs
 	python3 tests/fields_regression.py
 	python3 tests/reconcile_regression.py

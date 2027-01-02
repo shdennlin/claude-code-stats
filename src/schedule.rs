@@ -12,15 +12,6 @@ const QUOTA: &str = "io.github.shdennlin.cc-stats.quota";
 const REPORT: &str = "io.github.shdennlin.cc-stats.report";
 
 #[derive(Subcommand, Debug)]
-pub(crate) enum Cmd {
-    /// Keep the quota archive and the report up to date on a timer
-    Schedule {
-        #[command(subcommand)]
-        action: Action,
-    },
-}
-
-#[derive(Subcommand, Debug)]
 pub(crate) enum Action {
     /// Install the timers, replacing any installed before
     Install {
@@ -47,8 +38,7 @@ fn parse_time(s: &str) -> Result<(u32, u32), String> {
         .ok_or_else(|| format!("{s:?} is not a time of day, HH:MM"))
 }
 
-pub(crate) fn run(cmd: Cmd) -> Result<()> {
-    let Cmd::Schedule { action } = cmd;
+pub(crate) fn run(action: Action) -> Result<()> {
     // tests choose the platform, so the launchd files can be checked anywhere
     let platform =
         std::env::var("CC_STATS_PLATFORM").unwrap_or_else(|_| std::env::consts::OS.to_string());

@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, TimeZone, Timelike, Utc};
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -19,6 +19,7 @@ mod git_outcomes;
 mod payload;
 mod quota;
 mod reconcile;
+mod relocate;
 mod scan;
 mod schedule;
 mod zone;
@@ -26,6 +27,8 @@ use scan::Transcript;
 use zone::{Offsets, Zone};
 
 const REPORT_HTML_TEMPLATE: &str = include_str!(concat!(env!("OUT_DIR"), "/report.html"));
+
+const DEFAULT_DIR: &str = "~/.claude/projects";
 
 #[derive(Parser, Debug)]
 #[command(
@@ -35,10 +38,10 @@ const REPORT_HTML_TEMPLATE: &str = include_str!(concat!(env!("OUT_DIR"), "/repor
 )]
 struct Args {
     #[command(subcommand)]
-    command: Option<schedule::Cmd>,
+    command: Option<Cmd>,
 
     /// Path to Claude projects dir (e.g. a rsync backup of ~/.claude/projects)
-    #[arg(long, visible_alias = "source", default_value = "~/.claude/projects")]
+    #[arg(long, visible_alias = "source", default_value = DEFAULT_DIR)]
     dir: String,
 
     /// Output dir
@@ -119,6 +122,17 @@ struct Args {
     /// Do not read or archive quota history (5h / weekly / Fable percentages). Implied by --anonymize.
     #[arg(long)]
     no_quota: bool,
+}
+
+#[derive(Subcommand, Debug)]
+enum Cmd {
+    /// Keep the quota archive and the report up to date on a timer
+    Schedule {
+        #[command(subcommand)]
+        action: schedule::Action,
+    },
+    /// Move session history from one project path to another, after a rename or to join projects
+    Move(relocate::MoveArgs),
 }
 
 #[derive(Debug, Clone)]
@@ -1229,6 +1243,20 @@ struct BranchStat {
     cost_usd: f64,
 }
 
+/// What the viewer needs to write a `cc-stats move` command.
+#[derive(Debug, Serialize)]
+struct History {
+    command: String,     // how to start this program from a shell
+    dir: Option<String>, // --dir, when it is not the default
+    folders: Vec<HistoryFolder>,
+}
+
+#[derive(Debug, Serialize)]
+struct HistoryFolder {
+    path: String, // the real project path, before any merge rule
+    sessions: u64,
+}
+
 #[derive(Debug, Serialize)]
 struct Report {
     summary: Summary,
@@ -1257,6 +1285,8 @@ struct Report {
     landed_daily: Vec<LandedDay>, // empty with --no-git
     #[serde(skip_serializing_if = "Option::is_none")]
     quota: Option<quota::QuotaReport>, // account-wide: ignores --project / --from / --to
+    #[serde(skip_serializing_if = "Option::is_none")]
+    history: Option<History>, // never with --anonymize: it holds real paths
 }
 
 fn expand_tilde(p: &str) -> PathBuf {
@@ -1278,6 +1308,86 @@ fn decode_project_folder(name: &str) -> String {
     // be distinguished from path separators, so we prefer the real cwd from
     // the first message in the JSONL when available.
     name.replace('-', "/")
+}
+
+/// History folder -> (project name, project path). The path is the one the folder is named after:
+/// sessions moved here from elsewhere still carry their old path, and a session can change directory.
+fn name_folders(
+    loaded: &[Transcript],
+    folder_key: &dyn Fn(&Path) -> String,
+    merges: &[MergeRule],
+) -> BTreeMap<String, (String, Option<String>)> {
+    let mut first: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let mut own: HashMap<String, String> = HashMap::new();
+    for (path, meta, _) in loaded.iter().filter(|(_, _, events)| !events.is_empty()) {
+        let folder = folder_key(path);
+        if !own.contains_key(&folder) {
+            if let Some(c) = meta
+                .cwds
+                .iter()
+                .find(|c| relocate::folder_name(c) == folder)
+            {
+                own.insert(folder.clone(), c.clone());
+            }
+        }
+        let entry = first.entry(folder).or_default();
+        if entry.is_none() && !meta.cwd.is_empty() {
+            *entry = Some(meta.cwd.clone());
+        }
+    }
+    let mut moved = dirs_home().map_or_else(HashMap::new, |h| relocate::moved_folders(&h));
+    first
+        .into_iter()
+        .map(|(folder, first)| {
+            let path = own
+                .remove(&folder)
+                .or_else(|| moved.remove(&folder))
+                .or(first);
+            let name = path
+                .clone()
+                .unwrap_or_else(|| decode_project_folder(&folder));
+            (folder, (apply_merge(&name, merges), path))
+        })
+        .collect()
+}
+
+/// Every project whose history folder is known for certain, with its number of sessions.
+fn history_folders(
+    loaded: &[Transcript],
+    projects_dir: &Path,
+    folder_projects: &BTreeMap<String, (String, Option<String>)>,
+) -> Vec<HistoryFolder> {
+    folder_projects
+        .iter()
+        .filter_map(|(folder, (_, path))| {
+            let path = path
+                .clone()
+                .filter(|p| relocate::folder_name(p) == *folder)?;
+            let dir = projects_dir.join(folder);
+            let sessions = loaded
+                .iter()
+                .filter(|(file, _, _)| file.parent() == Some(&dir))
+                .count() as u64;
+            Some(HistoryFolder { path, sessions })
+        })
+        .collect()
+}
+
+/// `cc-stats` when a shell finds this very program under that name, otherwise its full path.
+fn own_command() -> String {
+    let Ok(exe) = std::env::current_exe() else {
+        return "cc-stats".into();
+    };
+    let real = exe.canonicalize().ok();
+    let found = std::env::var_os("PATH").and_then(|paths| {
+        std::env::split_paths(&paths)
+            .map(|dir| dir.join("cc-stats"))
+            .find(|p| p.is_file())
+    });
+    if found.is_some() && found.and_then(|p| p.canonicalize().ok()) == real {
+        return "cc-stats".into();
+    }
+    exe.to_string_lossy().to_string()
 }
 
 /// Text of a user message: the string itself, or the text blocks joined.
@@ -1516,6 +1626,7 @@ fn parse_event(v: &Value) -> Option<Event> {
 
 struct SessionMeta {
     cwd: String,
+    cwds: Vec<String>, // every directory the session worked in, in order of appearance
     session_id: Option<String>, // as recorded in the transcript; a copied subagent file keeps it
     recorded_cost: Option<f64>, // the largest `cost-state` total: the records are cumulative
     ai_title: Option<String>,
@@ -1526,7 +1637,7 @@ fn process_jsonl(path: &Path) -> Option<(SessionMeta, Vec<Event>)> {
     let file = File::open(path).ok()?;
     let reader = BufReader::new(file);
     let mut events = Vec::new();
-    let mut cwd: Option<String> = None;
+    let mut cwds: Vec<String> = Vec::new();
     let mut session_id: Option<String> = None;
     let mut recorded_cost: Option<f64> = None;
     let mut ai_title: Option<String> = None;
@@ -1539,9 +1650,9 @@ fn process_jsonl(path: &Path) -> Option<(SessionMeta, Vec<Event>)> {
             Ok(v) => v,
             Err(_) => continue,
         };
-        if cwd.is_none() {
-            if let Some(c) = v.get("cwd").and_then(|x| x.as_str()) {
-                cwd = Some(c.to_string());
+        if let Some(c) = v.get("cwd").and_then(|x| x.as_str()) {
+            if !cwds.iter().any(|known| known == c) {
+                cwds.push(c.to_string());
             }
         }
         if session_id.is_none() {
@@ -1569,7 +1680,8 @@ fn process_jsonl(path: &Path) -> Option<(SessionMeta, Vec<Event>)> {
     events.sort_by_key(|e| e.dt_utc);
     Some((
         SessionMeta {
-            cwd: cwd.unwrap_or_default(),
+            cwd: cwds.first().cloned().unwrap_or_default(),
+            cwds,
             session_id,
             recorded_cost,
             ai_title,
@@ -2548,8 +2660,10 @@ fn quota_only() -> Result<()> {
 
 fn run() -> Result<()> {
     let args = Args::parse();
-    if let Some(command) = args.command {
-        return schedule::run(command);
+    match args.command {
+        Some(Cmd::Schedule { action }) => return schedule::run(action),
+        Some(Cmd::Move(args)) => return relocate::run(args),
+        None => {}
     }
     let parsed_tz = parse_tz(&args.tz).context("--tz parse")?;
     TZ.set(parsed_tz).expect("TZ init");
@@ -2631,19 +2745,17 @@ fn run() -> Result<()> {
             .map(|c| c.as_os_str().to_string_lossy().to_string())
             .unwrap_or_default()
     };
-    let mut folder_projects: BTreeMap<String, (String, Option<String>)> = BTreeMap::new();
-    for (path, meta, events) in &loaded {
-        if events.is_empty() {
-            continue;
-        }
-        let folder = folder_key(path);
-        let entry = folder_projects
-            .entry(folder.clone())
-            .or_insert_with(|| (apply_merge(&decode_project_folder(&folder), &merges), None));
-        if entry.1.is_none() && !meta.cwd.is_empty() {
-            *entry = (apply_merge(&meta.cwd, &merges), Some(meta.cwd.clone()));
-        }
-    }
+    let folder_projects = name_folders(&loaded, &folder_key, &merges);
+    let history = (!args.anonymize).then(|| History {
+        command: own_command(),
+        dir: (projects_dir != expand_tilde(DEFAULT_DIR)).then(|| {
+            std::path::absolute(&projects_dir)
+                .unwrap_or_else(|_| projects_dir.clone())
+                .to_string_lossy()
+                .to_string()
+        }),
+        folders: history_folders(&loaded, &projects_dir, &folder_projects),
+    });
     // Runs come from main-session transcripts only (a subagent's work is part of its parent's run),
     // filtered by the same project and date window as the sessions.
     let mut run_builds: Vec<RunBuild> = Vec::new();
@@ -3257,6 +3369,7 @@ fn run() -> Result<()> {
                 q.forecast = quota::forecast(&q, Utc::now().timestamp());
                 q
             }),
+        history,
     };
     for note in report.quota.iter().flat_map(|q| &q.warnings) {
         eprintln!("warning: quota: {note}");

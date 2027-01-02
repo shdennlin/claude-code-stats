@@ -78,3 +78,21 @@ tr.detail td { background: var(--bg); }
 .heat-cell { min-height: 22px; border-radius: 3px; box-shadow: inset 0 0 0 1px var(--raised); font-size: 10px; display: flex; align-items: center; justify-content: center; }
 .chart { width: 100%; min-width: 0; }
 .nowrap { white-space: nowrap; }
+.drawer > section, .drawer > details { border-top: 1px solid var(--line); padding: var(--s3) 0; }
+.drawer h3 { margin: 0 0 var(--s2); }
+.drawer p { margin: 0 0 var(--s2); }
+.drawer select + p { margin: var(--s2) 0 0; }
+.rule { display: flex; gap: var(--s2); align-items: center; padding: var(--s2) 0; border-bottom: 1px solid var(--line); }
+.rule-text { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow-wrap: anywhere; }
+.add-rule { display: flex; gap: var(--s2); margin-top: var(--s2); }
+.add-rule input { flex: 1; min-width: 0; }
+.move { scroll-margin-top: var(--s3); }
+.move summary { cursor: pointer; }
+.move summary h3 { display: inline; }
+.move summary + p { margin-top: var(--s2); }
+.field { display: flex; gap: var(--s2); align-items: center; margin: var(--s2) 0; }
+.field > span { width: 40px; color: var(--muted); }
+.field input { flex: 1; min-width: 0; }
+.move-list { max-height: 200px; overflow-y: auto; padding-left: 48px; }
+.move .row .name { white-space: normal; overflow-wrap: anywhere; }
+.command { margin: var(--s2) 0; padding: var(--s2); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; font-size: var(--small); white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }

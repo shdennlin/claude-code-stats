@@ -114,6 +114,24 @@ cc-stats --default-window-days 30         # HTML viewer's initial date window
 
 The HTML viewer also supports merge rules interactively (no rerun needed) — useful for anonymizing screenshots or grouping sub-paths on the fly.
 
+### Move history after a rename
+
+Merge rules only change the report. When a project directory was renamed, or two projects became one, `move` hands the sessions and memory themselves to the new path:
+
+```bash
+cc-stats move ~/work/temp-name ~/work/final-name           # preview: changes nothing
+cc-stats move ~/work/temp-name ~/work/final-name --apply   # do it
+cc-stats move --undo 20270102-181500                       # put it back
+```
+
+Several sources can go to one destination (the last path). Each path is exact: a subdirectory with its own history is a project of its own. The report writes this command for you: press *Move…* next to a merge rule in ⚙, or choose projects under *Move history*.
+
+- A session moves together with its subagent and tool-result files, or not at all. Nothing is overwritten: when files of the same name differ, both stay where they are and are listed. Identical copies are kept once. Memory counts as one unit.
+- Sessions that are running, or changed in the last 5 minutes, are skipped.
+- Every file is first copied to `~/.local/share/cc-stats/moves/<id>`. These copies are never deleted for you.
+- Transcript lines are not rewritten, and your code directory, `~/.claude.json` and the prompt history (`~/.claude/history.jsonl`) are not touched.
+- How Claude Code stores history is internal to it and may change between versions.
+
 ### Keep it up to date
 
 ```bash
