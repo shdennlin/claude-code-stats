@@ -1,6 +1,6 @@
 [package]
 name = "cc-stats"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 authors = ["shdennlin <shawndennislin@gmail.com>"]
 description = "Claude Code usage analytics — token / cost / active-time / skill-attribution stats parsed from ~/.claude/projects/**/*.jsonl"
