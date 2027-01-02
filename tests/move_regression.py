@@ -244,6 +244,14 @@ class Move(unittest.TestCase):
         self.assertEqual(h['command'], str(BIN))
         self.assertNotIn('history', self.report('--anonymize'))
 
+    def test_report_holds_no_path_of_a_project_it_leaves_out(self):
+        self.session(OLD, 's1', day=5)
+        self.session(NEW, 's2', day=20)
+        for args in (('--project', 'final'), ('--from', '2026-10-15')):
+            report = self.report(*args)
+            self.assertEqual([f['path'] for f in report['history']['folders']], [NEW], args)
+            self.assertNotIn('temp-name', json.dumps(report), args)
+
 
 if __name__ == '__main__':
     unittest.main()

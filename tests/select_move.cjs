@@ -18,7 +18,7 @@ assert.deepEqual(can('/w/new', '/w/new'), {});
 assert.deepEqual(can('/w/new/', '/w/new'), {});
 assert.deepEqual(can('old', '/w/new'), {});
 assert.deepEqual(can('/w/old', 'New'), {});
-assert.deepEqual(can('/w/gone', '/w/new'), { why: 'No sessions left to move.' });
+assert.deepEqual(can('/w/gone', '/w/new'), { why: 'No sessions to move in this report.' });
 // trailing slashes do not matter, and the destination is never its own source
 assert.deepEqual(can('/w/old/', '/w/old/api/'), { sources: ['/w/old'], dest: '/w/old/api' });
 // an anonymized report has no real paths

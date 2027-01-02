@@ -13,7 +13,7 @@
     const from = trim(rule.pattern), dest = trim(rule.label);
     if (!data.history || !absolute(from) || !absolute(dest) || from === dest) return {};
     const sources = folders(data).map(f => f.path).filter(p => p !== dest && (p === from || p.startsWith(from + '/')));
-    return sources.length ? { sources, dest } : { why: 'No sessions left to move.' };
+    return sources.length ? { sources, dest } : { why: 'No sessions to move in this report.' };
   }
 
   // null while the choice is incomplete.

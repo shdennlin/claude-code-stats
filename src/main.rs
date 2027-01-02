@@ -2746,7 +2746,7 @@ fn run() -> Result<()> {
             .unwrap_or_default()
     };
     let folder_projects = name_folders(&loaded, &folder_key, &merges);
-    let history = (!args.anonymize).then(|| History {
+    let mut history = (!args.anonymize).then(|| History {
         command: own_command(),
         dir: (projects_dir != expand_tilde(DEFAULT_DIR)).then(|| {
             std::path::absolute(&projects_dir)
@@ -2833,6 +2833,7 @@ fn run() -> Result<()> {
     };
     run_builds.sort_by_key(|b| b.run.start);
 
+    let mut reported_folders: HashSet<String> = HashSet::new();
     for (jsonl_path, sess_meta, mut events) in loaded {
         let folder = folder_key(&jsonl_path);
         let cwd = &sess_meta.cwd;
@@ -3097,6 +3098,8 @@ fn run() -> Result<()> {
         }
         session_days.extend(slices);
 
+        reported_folders.insert(folder);
+
         // project aggregate
         let p = projects
             .entry(project_name.clone())
@@ -3185,6 +3188,12 @@ fn run() -> Result<()> {
         if latest.is_none() || end > latest.unwrap() {
             latest = Some(end);
         }
+    }
+
+    // reports get shared: no path of a project that --project or the date window left out
+    if let Some(h) = &mut history {
+        h.folders
+            .retain(|f| reported_folders.contains(&relocate::folder_name(&f.path)));
     }
 
     // compute per-day wall-clock UNION across all sessions (dedupes overlap)

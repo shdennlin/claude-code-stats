@@ -283,7 +283,7 @@
       CC.state.set({ mergeRules: [{ pattern: '/gone', label: to }, { pattern: from, label: from }, rule] });
       await frame();
       const offers = $$('.drawer button').filter(b => b.textContent.trim() === 'Move…');
-      const why = $$('.rule')[0].textContent.includes('No sessions left');
+      const why = $$('.rule')[0].textContent.includes('No sessions to move');
       await click(offers[0]);
       const text = $('.move .command').textContent;
       CC.state.set({ mergeRules: [] });
