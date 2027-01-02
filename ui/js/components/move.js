@@ -40,7 +40,7 @@
     return html`
       <details class="move" ref=${box} open=${choice.open} onToggle=${e => e.currentTarget.open !== choice.open && onChange({ ...choice, open: e.currentTarget.open })}>
         <summary><h3>Move history</h3></summary>
-        <p class="muted small">Merge rules only change this page. This writes a shell command that hands the sessions and memory themselves to another project. Nothing happens until you run it.</p>
+        <p class="muted small">Merge rules only change this page. This writes a shell command that hands the sessions and memory themselves to another project. Nothing happens until you run it. Afterwards the sessions belong to the destination, here and in <code>claude --resume</code>; new ones you start in a source directory still go to its own history.</p>
         <div class="field"><span>From</span>
           <input type="search" aria-label="Search projects to move" placeholder="Search projects…" value=${query} onInput=${e => setQuery(e.currentTarget.value)} /></div>
         <div class="move-list">${shown.map(f => html`

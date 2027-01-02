@@ -16,6 +16,8 @@ const can = (pattern, label, d = data) => plain(M.forRule(d, rule(pattern, label
 assert.deepEqual(can('/w/old', '/w/new'), { sources: ['/w/old', '/w/old/api'], dest: '/w/new' });
 assert.deepEqual(can('/w/new', '/w/new'), {});
 assert.deepEqual(can('/w/new/', '/w/new'), {});
+// a rule that groups a directory can gather what is below it, but not a neighbour like old-v2
+assert.deepEqual(can('/w/old/', '/w/old'), { sources: ['/w/old/api'], dest: '/w/old' });
 assert.deepEqual(can('old', '/w/new'), {});
 assert.deepEqual(can('/w/old', 'New'), {});
 assert.deepEqual(can('/w/gone', '/w/new'), { why: 'No sessions to move in this report.' });

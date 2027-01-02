@@ -3,12 +3,15 @@
   const CC = globalThis.CC || (globalThis.CC = {});
   const D = CC.date;
 
+  const contains = (name, text) => !!text && name.toLowerCase().includes(text.toLowerCase());
+  const ruleFor = (rules, name) => rules.find(r => contains(name, r.pattern));
+
   // The project's label after the merge and omit rules, or null if it is hidden.
   function namer(mergeRules, omitRules) {
     const seen = new Map();
-    const omitted = name => omitRules.some(p => p && name.toLowerCase().includes(p.toLowerCase()));
+    const omitted = name => omitRules.some(p => contains(name, p));
     const merged = name => {
-      const rule = mergeRules.find(r => r.pattern && name.toLowerCase().includes(r.pattern.toLowerCase()));
+      const rule = ruleFor(mergeRules, name);
       return rule ? rule.label : name;
     };
     return project => {
@@ -18,6 +21,19 @@
       }
       return seen.get(project);
     };
+  }
+
+  // For each merge rule, the projects it really takes: the first rule that fits wins, and a project
+  // an omit rule hides is only counted. `sessions` is null when the report has no real folders.
+  function groups(data, mergeRules, omitRules) {
+    const label = namer(mergeRules, omitRules);
+    const all = data.history ? data.history.folders : (data.projects || []).map(p => ({ path: p.name, sessions: null }));
+    return mergeRules.map(rule => {
+      const taken = all.filter(f => ruleFor(mergeRules, f.path) === rule);
+      const projects = taken.filter(f => label(f.path) !== null).sort((a, b) => b.sessions - a.sessions || a.path.localeCompare(b.path));
+      return { projects, hidden: taken.length - projects.length,
+        sessions: data.history ? projects.reduce((n, f) => n + f.sessions, 0) : null };
+    });
   }
 
   // The day the report was made and the minute of that day: later than this has not happened yet.
@@ -79,5 +95,5 @@
     return { from: clamp(from), to: clamp(to) };
   }
 
-  CC.filters = { make, presetRange, PRESETS, now: nowOf };
+  CC.filters = { groups, make, presetRange, PRESETS, now: nowOf };
 })();

@@ -82,7 +82,7 @@ tr.detail td { background: var(--bg); }
 .drawer h3 { margin: 0 0 var(--s2); }
 .drawer p { margin: 0 0 var(--s2); }
 .drawer select + p { margin: var(--s2) 0 0; }
-.rule { display: flex; gap: var(--s2); align-items: center; padding: var(--s2) 0; border-bottom: 1px solid var(--line); }
+.rule { display: flex; gap: var(--s2); align-items: flex-start; padding: var(--s2) 0; border-bottom: 1px solid var(--line); }
 .rule-text { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow-wrap: anywhere; }
 .add-rule { display: flex; gap: var(--s2); margin-top: var(--s2); }
 .add-rule input { flex: 1; min-width: 0; }
@@ -94,5 +94,7 @@ tr.detail td { background: var(--bg); }
 .field > span { width: 40px; color: var(--muted); }
 .field input { flex: 1; min-width: 0; }
 .move-list { max-height: 200px; overflow-y: auto; padding-left: 48px; }
-.move .row .name { white-space: normal; overflow-wrap: anywhere; }
+.group summary { cursor: pointer; }
+.group-list { max-height: 240px; overflow-y: auto; padding-right: var(--s2); }
+.move .row .name, .group .row .name { white-space: normal; overflow-wrap: anywhere; }
 .command { margin: var(--s2) 0; padding: var(--s2); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; font-size: var(--small); white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }

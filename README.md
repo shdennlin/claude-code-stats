@@ -129,6 +129,7 @@ Several sources can go to one destination (the last path). Each path is exact: a
 - A session moves together with its subagent and tool-result files, or not at all. Nothing is overwritten: when files of the same name differ, both stay where they are and are listed. Identical copies are kept once. Memory counts as one unit.
 - Sessions that are running, or changed in the last 5 minutes, are skipped.
 - Every file is first copied to `~/.local/share/cc-stats/moves/<id>`. These copies are never deleted for you.
+- Moves that build on each other are undone last first; `--undo` refuses any other order.
 - Transcript lines are not rewritten, and your code directory, `~/.claude.json` and the prompt history (`~/.claude/history.jsonl`) are not touched.
 - How Claude Code stores history is internal to it and may change between versions.
 

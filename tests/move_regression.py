@@ -184,6 +184,29 @@ class Move(unittest.TestCase):
         self.assertEqual(len(self.tree()), 2)
         self.assertIn('already undone', self.cli('move', '--undo', self.undo_id(out), ok=False))
 
+    def test_moves_that_build_on_each_other_are_undone_last_first(self):
+        last = '/fixture/work/last'
+        self.session(OLD, 's1')
+        before = self.tree()
+        first = self.move(OLD, NEW, '--apply')
+        second = self.move(NEW, last, '--apply')
+        moved = self.tree()
+        said = self.cli('move', '--undo', self.undo_id(first), ok=False)
+        self.assertIn(f'last move first: cc-stats move --undo {self.undo_id(second)}', said.replace(str(BIN), 'cc-stats'))
+        self.assertEqual(self.tree(), moved)  # refused before anything was touched
+        self.undo(second)
+        self.undo(first)
+        self.assertEqual(self.tree(), before)
+
+    def test_a_round_trip_can_be_undone(self):
+        self.session(OLD, 's1')
+        before = self.tree()
+        there = self.move(OLD, NEW, '--apply')
+        back = self.move(NEW, OLD, '--apply')
+        self.undo(back)
+        self.undo(there)
+        self.assertEqual(self.tree(), before)
+
     def test_paths_that_share_a_folder_are_refused(self):
         self.session('/fixture/a-b', 's1')
         before = self.tree()

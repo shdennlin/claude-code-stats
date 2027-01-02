@@ -15,6 +15,19 @@
     URL.revokeObjectURL(url);
   }
 
+  const count = (n, noun) => CC.format.int(n) + ' ' + noun + (n === 1 ? '' : 's');
+
+  // What a merge rule takes in, or why it takes nothing.
+  function Group({ group, why }) {
+    const { projects, hidden, sessions } = group;
+    if (!projects.length) {
+      return html`<span class="muted small">${hidden ? count(hidden, 'matching project') + ' hidden by an omit rule.' : why || 'No project in this report matches.'}</span>`;
+    }
+    return html`<details class="group"><summary class="muted small">Groups ${count(projects.length, 'project')}${sessions === null ? '' : ' · ' + count(sessions, 'session')}</summary>
+      <div class="group-list small">${projects.map(f => html`<div class="row" key=${f.path}><span class="name">${f.path}</span>
+        ${f.sessions !== null && html`<span class="muted">${CC.format.int(f.sessions)}</span>`}</div>`)}</div></details>`;
+  }
+
   CC.views = CC.views || {};
   CC.views.Settings = function Settings({ data, state, onClose }) {
     const [pattern, setPattern] = useState('');
@@ -31,6 +44,7 @@
       CC.state.set({ omitRules: [...state.omitRules, omit.trim()] });
       setOmit('');
     };
+    const groups = CC.filters.groups(data, state.mergeRules, state.omitRules);
     const enter = f => e => e.key === 'Enter' && f();
     return html`
       <aside class="drawer" aria-label="Settings">
@@ -45,8 +59,8 @@
             const can = CC.select.move.forRule(data, r);
             return html`<div class="rule"><div class="rule-text"><span>${r.pattern}</span>
                 ${r.label !== r.pattern && html`<span><span class="muted">→</span> ${r.label}</span>`}
-                ${can.why && html`<span class="muted small">${can.why}</span>`}</div>
-              ${can.sources && html`<button type="button" title="Write the command that moves this history" onClick=${() => setMove({ ...can, open: true, turn: move.turn + 1 })}>Move…</button>`}
+                <${Group} group=${groups[i]} why=${can.why} /></div>
+              ${can.sources && (groups[i].projects.length > 0 || !groups[i].hidden) && html`<button type="button" title="Write the command that moves this history" onClick=${() => setMove({ ...can, open: true, turn: move.turn + 1 })}>Move…</button>`}
               <button type="button" aria-label=${'Remove rule ' + r.pattern} onClick=${() => CC.state.set({ mergeRules: state.mergeRules.filter((_, j) => j !== i), projects: null })}>Remove</button></div>`;
           })}
           <div class="add-rule"><input aria-label="Path contains" placeholder="Path contains" value=${pattern} onInput=${e => setPattern(e.currentTarget.value)} onKeyDown=${enter(addMerge)} />

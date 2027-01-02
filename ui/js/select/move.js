@@ -7,13 +7,13 @@
   const quote = text => "'" + text.replace(/'/g, "'\\''") + "'";
   const folders = data => (data.history ? data.history.folders : []);
 
-  // What a merge rule can move: {sources, dest} when it renames one real path to another, {why} when
-  // it does but has nothing to move, {} when it only groups or relabels.
+  // What a merge rule can move: {sources, dest} when it renames one real path to another or groups what
+  // is below one, {why} when a rename has nothing to move, {} otherwise.
   function forRule(data, rule) {
     const from = trim(rule.pattern), dest = trim(rule.label);
-    if (!data.history || !absolute(from) || !absolute(dest) || from === dest) return {};
+    if (!data.history || !absolute(from) || !absolute(dest)) return {};
     const sources = folders(data).map(f => f.path).filter(p => p !== dest && (p === from || p.startsWith(from + '/')));
-    return sources.length ? { sources, dest } : { why: 'No sessions to move in this report.' };
+    return sources.length ? { sources, dest } : from === dest ? {} : { why: 'No sessions to move in this report.' };
   }
 
   // null while the choice is incomplete.

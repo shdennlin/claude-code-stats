@@ -267,6 +267,17 @@
     await click(button('Remove', $('.drawer')));
     return merged && names().length === before;
   });
+  await check('merge rule lists what it groups', async () => {
+    CC.state.set({ mergeRules: [{ pattern: '/', label: 'everything' }] });
+    await frame();
+    const group = $('.rule .group');
+    await click($('summary', group));
+    const size = CC.filters.groups(DATA, state().mergeRules, [])[0].projects.length;
+    const ok = group.open && $$('.row', group).length === size && $('summary', group).textContent.startsWith('Groups ' + size + ' project');
+    CC.state.set({ mergeRules: [] });
+    await frame();
+    return ok;
+  });
   await check('omit rule add and remove', async () => {
     const omit = $$('.drawer input')[2];
     const before = names().length;

@@ -86,4 +86,19 @@ assert.deepEqual(plain(s.get().sesCols), ['title', 'cost_usd'], 'the old name of
 assert.deepEqual(plain(s.get().sesSort), { key: 'cost_usd', dir: 1 });
 assert.deepEqual(plain([s.get().mergeRules, s.get().omitRules]), [[{ pattern: 'a', label: 'b' }], ['c']]);
 assert.equal(s.get().projSort.key, 'active_sec');
+// what each merge rule takes: first match wins, omitted projects are only counted
+{
+  const { groups } = load().filters;
+  const folder = (path, sessions) => ({ path, sessions });
+  const report = { history: { folders: [folder('/w/one', 4), folder('/w/one/api', 9), folder('/w/one-two', 1), folder('/tmp/x', 3)] } };
+  const rule = (pattern, label) => ({ pattern, label });
+  const got = plain(groups(report, [rule('/W/One/', 'api'), rule('/w/one', '/w/one'), rule('/tmp', 'tmp'), rule('/gone', 'x'), rule('', 'y')], ['/tmp']));
+  assert.deepEqual(got.map(g => g.projects.map(p => p.path)), [['/w/one/api'], ['/w/one', '/w/one-two'], [], [], []]);
+  assert.deepEqual(got.map(g => g.sessions), [9, 5, 0, 0, 0]);
+  assert.deepEqual(got.map(g => g.hidden), [0, 0, 1, 0, 0]);
+  // an anonymized report only has project names
+  assert.deepEqual(plain(groups({ projects: [{ name: 'project-01', sessions: 7 }] }, [rule('project', 'all')], [])),
+    [{ projects: [{ path: 'project-01', sessions: null }], hidden: 0, sessions: null }]);
+}
+
 console.log('state: ok');

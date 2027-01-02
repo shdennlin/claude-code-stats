@@ -548,6 +548,16 @@ fn undo(home: &Path, id: &str) -> Result<()> {
     }
     let mut journal = read_journal(&path)?;
     ensure!(!journal.undone, "{id} is already undone");
+    let later = built_on(&root, id, &journal);
+    ensure!(
+        later.is_empty(),
+        "a later move took some of these files further. Undo in this order, last move first: {}",
+        later
+            .iter()
+            .map(|id| format!("{} move --undo {id}", quoted(&own_command())))
+            .collect::<Vec<_>>()
+            .join(", then ")
+    );
     let running = running(&journal.projects_dir);
     let mut problems = Vec::new();
     for e in journal.entries.iter().rev() {
@@ -572,6 +582,37 @@ fn undo(home: &Path, id: &str) -> Result<()> {
     write_journal(&path, &journal)?;
     println!("The backup stays in {}", root.join(id).display());
     Ok(())
+}
+
+/// When a move was made: its time stamp, then its number among moves of the same second.
+fn order(id: &str) -> (&str, u32) {
+    let (stamp, rest) = id.split_at_checked(15).unwrap_or((id, ""));
+    (stamp, rest.trim_start_matches('-').parse().unwrap_or(1))
+}
+
+/// Later moves, last first, that are still in force and carried on files this one had moved.
+/// Undoing this one alone would restore those files from the backup and leave two copies.
+fn built_on(root: &Path, id: &str, journal: &Journal) -> Vec<String> {
+    let moved: BTreeSet<&Path> = journal
+        .entries
+        .iter()
+        .filter(|e| e.op == Op::Move)
+        .map(|e| e.to.as_path())
+        .collect();
+    let mut later: Vec<String> = fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| order(&e.file_name().to_string_lossy()) > order(id))
+        .filter(|e| {
+            read_journal(&e.path().join(JOURNAL)).is_ok_and(|j| {
+                !j.undone && j.entries.iter().any(|x| moved.contains(x.from.as_path()))
+            })
+        })
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+    later.sort_by(|a, b| order(b).cmp(&order(a)));
+    later
 }
 
 /// Safe to repeat: a file that is already back is left alone.
@@ -610,6 +651,26 @@ mod tests {
     fn folder_names_match_claude_code() {
         assert_eq!(folder_name("/Users/me/a.b_c"), "-Users-me-a-b-c");
         assert_eq!(folder_name("/中文/🦢"), "------");
+    }
+
+    #[test]
+    fn moves_are_ordered_by_time_then_number() {
+        let mut ids = [
+            "20270103-011156-10",
+            "20270103-011157",
+            "20270103-011156",
+            "20270103-011156-2",
+        ];
+        ids.sort_by_key(|id| order(id));
+        assert_eq!(
+            ids,
+            [
+                "20270103-011156",
+                "20270103-011156-2",
+                "20270103-011156-10",
+                "20270103-011157"
+            ]
+        );
     }
 
     #[test]
